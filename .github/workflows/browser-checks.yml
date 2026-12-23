@@ -152,6 +152,35 @@ jobs:
                   pass
               return data
 
+          def resource_diagnostic(driver):
+              # Fixed, aggregate categories only: no URL, file path, cookie, request
+              # parameters, response bodies, customer data or network requests added.
+              try:
+                  return driver.execute_script("""
+                    const n=performance.getEntriesByType('navigation')[0];
+                    const origin=location.origin, cutoff=n?n.loadEventEnd:0;
+                    const all=performance.getEntriesByType('resource').filter(e=>
+                        Number.isFinite(e.responseEnd)&&e.responseEnd<=cutoff+50);
+                    const kind=e=>{
+                      const t=e.initiatorType;
+                      const allowed=['script','img','css','link','font','fetch','xmlhttprequest','iframe','other','video'];
+                      return allowed.includes(t)?t:'other';
+                    };
+                    const scope=e=>{try{return new URL(e.name).origin===origin?'same_origin':'other_origin'}catch(_){return 'unknown'}};
+                    const groups={};
+                    all.forEach(e=>{
+                      const key=scope(e)+':'+kind(e);
+                      const g=groups[key]||(groups[key]={count:0,max_ms:0,last_end_ms:0,transfer_bytes:0});
+                      g.count++;g.max_ms=Math.max(g.max_ms,Math.round(e.duration||0));
+                      g.last_end_ms=Math.max(g.last_end_ms,Math.round(e.responseEnd||0));
+                      g.transfer_bytes+=Number(e.transferSize||0);
+                    });
+                    return {count:all.length,groups,latest:all.sort((a,b)=>b.responseEnd-a.responseEnd).slice(0,8).map(e=>
+                      ({scope:scope(e),type:kind(e),start_ms:Math.round(e.startTime),end_ms:Math.round(e.responseEnd),duration_ms:Math.round(e.duration)}))};
+                  """)
+              except Exception as exc:
+                  return {"diagnostic_unavailable":safe_text(type(exc).__name__)}
+
           def verify_layout(driver):
               # All results are fixed boolean labels/numeric geometry; no HTML/field values.
               r=driver.execute_script("""
@@ -200,12 +229,18 @@ jobs:
               phase="driver startup"
               try:
                   require(TARGET in ("safari","iphone"),"Wrong target")
+                  # The previous iPhone run reached Safari 18.6 only via native fallback.
+                  # Start that proven simulator mechanism directly, avoiding Appium's
+                  # prior 240-second startup timeout. A single fallback is allowed only
+                  # before any shop navigation.
+                  if TARGET=="iphone":
+                      os.environ["IOS_BACKEND"]="native"
                   try: driver=create_driver()
                   except Exception as exc:
                       # One bounded native fallback, only before any shop page; no retry of shop interactions.
                       if TARGET!="iphone":raise
                       report["initial_mobile_driver_failure"]=safe_text(type(exc).__name__)
-                      os.environ["IOS_BACKEND"]="native"
+                      os.environ.pop("IOS_BACKEND",None)
                       driver=create_driver()
                   caps=driver.capabilities
                   report["environment"]={k:safe_text(caps.get(k,"not reported")) for k in ("browserName","browserVersion","platformName","platformVersion")}
@@ -217,11 +252,13 @@ jobs:
                   driver.set_script_timeout(8)
                   phase="public product navigation"
                   clicked=0
+                  report["resource_diagnostics"]=[]
                   for _ in range(3):
                       driver.get(PDP)
                       require(same_page(driver.current_url),"Unexpected product URL")
                       WebDriverWait(driver,15).until(lambda d:d.find_element(By.CSS_SELECTOR,".product-detail-name").is_displayed())
                       report["samples_ms"].append(timing(driver))
+                      report["resource_diagnostics"].append(resource_diagnostic(driver))
                       phase="necessary consent"
                       if only_necessary(driver):clicked+=1
                       require(same_page(driver.current_url),"Unexpected consent destination")
