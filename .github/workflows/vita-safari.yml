@@ -1,4 +1,4 @@
-name: VITA Safari - quantity baseline
+name: VITA Safari - isolated quantity preview
 on:
   push:
     branches: ['qa/vita-safari-2026-12-23']
@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [safari]
+        target: [safari, iphone]
     runs-on: macos-15-intel
     timeout-minutes: 18
     env:
@@ -121,10 +121,98 @@ jobs:
               js("""const a=[...document.querySelectorAll('button')].filter(b=>b.innerText.trim()==='Nur erforderliche Cookies'&&b.getClientRects().length);if(a.length!==1)throw Error('consent');a[0].click()""")
               time.sleep(1.2)
               wait("""![...document.querySelectorAll('button')].some(b=>b.innerText.trim()==='Nur erforderliche Cookies'&&b.getClientRects().length)""")
+          preview=r"""
+          /* BADART cart quantity display, storefront only */
+          (function () {
+              'use strict';
+              if (window.badartCartQuantityActive) return;
+              window.badartCartQuantityActive = true;
+              const key = 'badart.cartQuantity.v1';
+              const badgeSelector = '.header-cart-badge';
+              const originals = new WeakMap();
+              let memory = null;
+              function remember(value) {
+                  memory = value;
+                  try {
+                      if (value) sessionStorage.setItem(key, JSON.stringify(value));
+                      else sessionStorage.removeItem(key);
+                  } catch (_) {}
+              }
+              function recall() {
+                  try { return JSON.parse(sessionStorage.getItem(key)) || memory; }
+                  catch (_) { return memory; }
+              }
+              function quantity(rows) {
+                  let n = 0;
+                  for (const row of rows) {
+                      const field = row.querySelector('[name="quantity"]');
+                      const val = field ? (field.defaultValue || field.value) :
+                          row.querySelector('.line-item-quantity-select-wrapper')?.textContent.trim();
+                      const q = Number(val);
+                      if (!Number.isSafeInteger(q) || q < 1) return null;
+                      n += q;
+                  }
+                  return n;
+              }
+              function sync() {
+                  const side = document.querySelector('.cart-offcanvas .offcanvas-cart, .cart-offcanvas .line-item')?.closest('.cart-offcanvas');
+                  const full = document.querySelector('main .cart-add-product, main .cart-main, main .checkout-cart, main .cart-table, main .line-item-product.is-default');
+                  const rows = side ? side.querySelectorAll('.line-item-product') :
+                      document.querySelectorAll('main .line-item-product.is-default');
+                  const badges = document.querySelectorAll(badgeSelector);
+                  const count = side || full ? quantity(rows) : null;
+                  if (count === 0 && !badges.length) remember(null);
+                  if (side && count !== null) {
+                      for (const el of side.querySelectorAll('.offcanvas-cart-header-count')) {
+                          const label = el.textContent.replace(/\d+/, String(count));
+                          if (el.textContent !== label) el.textContent = label;
+                      }
+                  }
+                  for (const badge of badges) {
+                      const current = badge.textContent.trim();
+                      const prev = originals.get(badge);
+                      const raw = prev && current === prev.written ? prev.raw : current;
+                      const total = badge.closest('.header-cart-btn, [data-cart-widget], .header-cart')?.querySelector('.header-cart-total')?.textContent.trim() || '';
+                      let n = count;
+                      if (n === null) {
+                          const saved = recall();
+                          if (!saved || saved.raw !== raw || !total || total !== saved.total) continue;
+                          n = saved.n;
+                      } else if (total && n > 0) {
+                          const saved = recall();
+                          if (saved?.raw !== raw || saved?.total !== total || saved?.n !== n) remember({raw,total,n});
+                      }
+                      if (!Number.isSafeInteger(n) || n < 0) continue;
+                      const written = String(n);
+                      originals.set(badge, {raw,written});
+                      if (badge.hidden !== (n === 0)) badge.hidden = n === 0;
+                      if (current !== written) badge.textContent = written;
+                  }
+              }
+              const selector = '.cart-offcanvas, .offcanvas-cart, .header-cart, [data-cart-widget], .header-cart-badge, .line-item, .offcanvas-cart-header-count';
+              function start() {
+                  new MutationObserver(list => {
+                      for (const m of list) {
+                          if (m.target.closest?.(selector) ||
+                              [...m.addedNodes, ...m.removedNodes].some(el => el.nodeType===1 && (el.matches(selector) || el.querySelector(selector)))) {
+                              sync();
+                              break;
+                          }
+                      }
+                  }).observe(document.body, {subtree:true,childList:true});
+                  window.addEventListener('pageshow', sync);
+                  sync();
+              }
+              if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start, {once:true});
+              else start();
+          })();
+          """
           checks=[]
           def count(label,expected,side=False):
               stage('count '+label)
+              if not side:js(preview)
               info=None
+              time.sleep(.45)
               end=time.monotonic()+4
               while time.monotonic()<end:
                   info=js(r"""
@@ -183,6 +271,7 @@ jobs:
               openpage(CART)
               change('minus',1)
               openpage(HOT)
+              count('before-pair',1)
               buy(HOT,'2421604')
               wait('document.querySelectorAll(".cart-offcanvas .line-item-product").length===2')
               count('pair-5-side',2,True)
@@ -194,6 +283,8 @@ jobs:
               result=checkpair()
               require(result['new'] and not result['old'],'VITA message')
               count('pair-XMAS10',2)
+              openpage(TAP)
+              count('product-with-discount',2)
               openpage(CART)
               checkpair()
               count('pair-reload',2)
@@ -206,8 +297,8 @@ jobs:
               wait('document.body.innerText.includes("Warenkorb ist leer")')
               count('empty-end',0)
               log('results',checks)
-              require(len(checks)==13,'incomplete baseline')
-              print('VITA BASELINE RECORDED',TARGET,'empty cart, no checkout')
+              require(all(checks) and len(checks)==15,'counts')
+              print('VITA PREVIEW PASS',TARGET,'empty cart, no checkout')
           except Exception as exc:
               print('VITA INCOMPLETE',TARGET,phase,type(exc).__name__)
               if d:
