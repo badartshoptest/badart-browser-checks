@@ -1,0 +1,237 @@
+name: VITA Safari - cart notice
+on:
+  push:
+    branches: ['qa/vita-safari-2026-12-23']
+    paths: ['.github/workflows/vita-safari.yml']
+permissions:
+  contents: read
+jobs:
+  safari:
+    if: github.repository == 'badartshoptest/badart-browser-checks' && github.event.repository.private == false && github.ref == 'refs/heads/qa/vita-safari-2026-12-23'
+    name: VITA ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [safari, iphone]
+    runs-on: macos-15-intel
+    timeout-minutes: 18
+    env:
+      TARGET: ${{ matrix.target }}
+      CONSENT: necessary
+      IOS_BACKEND: native
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.13'
+      - run: python -m pip install --disable-pip-version-check -r requirements.txt
+      - run: sudo /usr/bin/safaridriver --enable
+      - name: Native iPhone Simulator
+        if: matrix.target == 'iphone'
+        run: python mobile_setup.py
+      - name: Safari XMAS10 - guest cart and visible frame checks
+        run: |
+          python -u - <<'PY'
+          import json, os, time
+          from selenium.webdriver.support.ui import WebDriverWait
+          from selenium.common.exceptions import JavascriptException, StaleElementReferenceException
+          from check_shop import BASE, TARGET, create_driver, safe_text, require
+          
+          TAP = BASE+'/gessi-vita-gessi-multifunktionsspender-mit-digitalem-wahlschalter-und-semi-pro-einhebelmischer-mit-schwenkbarem-auslauf-zu-kombinieren-mit-kuehleinheit-60802-und-oder-heisswassereinheit-60806-warmes-bronze-gebuerstet-pvd-60722726'
+          HOT = BASE+'/gessi-vita-gessi-heisswassereinheit-mit-harzfilter-und-4-7-liter-durchlauferhitzer-funktionen-kochendes-wasser-1000c-stilles-wasser-bei-raumtemperatur-chrom-60806031'
+          CART=BASE+'/checkout/cart'
+          phase='start'
+          d=None
+          def log(name, data):
+              print(name, json.dumps(data,ensure_ascii=True),flush=True)
+          def stage(s):
+              global phase
+              phase=s
+              print('VITA_STEP',s,flush=True)
+          def js(s,*args):
+              return d.execute_script(s,*args)
+          def wait(s,seconds=22):
+              return WebDriverWait(d,seconds,poll_frequency=.18,ignored_exceptions=(JavascriptException,StaleElementReferenceException)).until(lambda _:js('return ('+s+')'))
+          def openpage(u):
+              require(u in (TAP,HOT,CART),'unexpected page')
+              d.get(u)
+              require(d.current_url.split('?')[0]==u,'outside public test scope')
+              wait('document.readyState==="complete"')
+          def buy(u,sku):
+              stage('add '+sku)
+              require(d.current_url.split('?')[0]==u,'product')
+              wait('document.body.innerText.includes("'+sku+'")')
+              wait('!!document.querySelector("button.btn-buy,button[title=\'In den Warenkorb\']")')
+              time.sleep(.65)
+              js("""
+              const b=[...document.querySelectorAll('button')].find(x=>x.getClientRects().length&&
+                (x.title==='In den Warenkorb'||x.innerText.trim()==='In den Warenkorb'||x.classList.contains('btn-buy')));
+              if (!b || b.disabled || !b.form || !b.form.action.startsWith(location.origin+'/checkout/line-item/add')) throw Error('product button');
+              b.click();
+              """)
+              wait('!!document.querySelector(".cart-offcanvas .line-item-product")')
+              wait('!!document.querySelector(".cart-offcanvas #addPromotionOffcanvasCartInput")')
+              time.sleep(.5)
+              log('side products',js('return document.querySelectorAll(".cart-offcanvas .line-item-product").length'))
+          def checkpair():
+              wait('document.querySelectorAll(".line-item-product.is-default").length===2')
+              summary=js(r"""
+              const t=document.body.innerText.replace(/\s+/g,' ');
+              return {pair:['2421582','2421604'].every(s=>t.includes(s)),total:t.includes('4.888,53'),five:t.includes('257,29'),
+                old:t.includes('Der Gutschein-Code wurde gespeichert'),new:t.includes('Sie erhalten bereits den günstigeren Rabatt.')&&t.includes('22,92')};
+              """)
+              log('pair',summary)
+              require(all(summary[k] for k in ('pair','total','five')),'wrong cart')
+              return summary
+          def remove(pattern):
+              stage('remove '+pattern)
+              js("""
+              const row=[...document.querySelectorAll('.is-default.line-item')].find(x=>x.textContent.includes(arguments[0]));
+              if (!row) throw Error('row');
+              const b=row.querySelector('button.line-item-remove-button,button[title*="Entferne"],button[aria-label*="Entferne"],.line-item-remove button');
+              if (!b || !b.form || !b.form.action.startsWith(location.origin+'/checkout/') || !b.form.action.includes('delete')) throw Error('remove');
+              b.click()""",pattern)
+              wait('![...document.querySelectorAll(".is-default.line-item")].some(x=>x.textContent.includes('+json.dumps(pattern)+'))')
+              wait('document.readyState==="complete"')
+          # Observe rendered text on animation frames. The outer product page survives cart
+          # navigation in a same-origin, viewport-sized frame. No change to cart scripts.
+          monitor=r"""
+          const mode=arguments[0], side=mode==='side';
+          const frame=side?null:document.getElementById('qaVitaFrame');
+          const original=side?document:frame.contentDocument;
+          const s=window.vitaResult={mode,frames:0,old:0,ready:0,masked:0,navigated:false,finished:false,errors:0,width:0};
+          let start=performance.now(),seen=0;
+          function visible(n,w) {
+           const cs=w.getComputedStyle(n), r=n.getBoundingClientRect();
+           return cs.visibility==='visible' && cs.display!=='none' && +cs.opacity>0 && r.width>0 && r.height>0;
+          }
+          function tick() {
+           try {
+            const doc=side?document:frame.contentDocument;
+            if(doc && (side || doc!==original) && doc.body) {
+             const w=doc.defaultView;
+             const root=side?doc.querySelector('.cart-offcanvas'):doc;
+             if(root) {
+              s.frames++; s.width=w.innerWidth;
+              if(!side)s.navigated=true;
+              for(const n of root.querySelectorAll('.flashbags .alert-content, .flashbags .alert-content li')){
+               if(n.querySelector('li'))continue;
+               const raw=n.textContent.replace(/\s+/g,' '), show=visible(n,w);
+               if(raw.includes('Der Gutschein-Code wurde gespeichert')){
+                if(show)s.old++;else s.masked++;
+               }
+               if(show && raw.includes('bereits den günstigeren Rabatt') && raw.includes('22,92') && raw.includes('XMAS10')){
+                s.ready++;
+                if(!seen)seen=performance.now();
+               }
+              }
+             }
+            }
+           }catch(e){s.errors++;}
+           if((seen && performance.now()-seen>850 && s.ready>=3)||performance.now()-start>20000){s.finished=true;return;}
+           requestAnimationFrame(tick);
+          }
+          requestAnimationFrame(tick);
+          if(mode==='reload'){frame.contentWindow.location.reload();return;}
+          const scope=side?document.querySelector('.cart-offcanvas'):original;
+          const input=scope.querySelector(side?'#addPromotionOffcanvasCartInput':'#addPromotionInput');
+          if(!input||!input.form||new URL(input.form.action).origin!==location.origin||new URL(input.form.action).pathname!=='/checkout/promotion/add')throw Error('wrong form');
+          input.value='XMAS10';
+          input.dispatchEvent(new input.ownerDocument.defaultView.Event('input',{bubbles:true}));
+          const submit=input.form.querySelector('button[type=submit],button:not([type])');
+          if(!submit||submit.disabled)throw Error('submit');
+          submit.click();
+          """
+          def measure(mode):
+              stage(mode)
+              js(monitor,mode)
+              wait('window.vitaResult && window.vitaResult.finished',26)
+              res=js('return window.vitaResult')
+              log('animation_samples',res)
+              require(res['old']==0 and res['ready']>=3 and res['errors']==0 and (mode=='side' or res['navigated']),'visible old text or missing proof')
+              require(0<res['width']<=500 if TARGET=='iphone' else res['width']>=900,'viewport')
+          def consent():
+              stage('necessary cookies only')
+              wait("""[...document.querySelectorAll('button')].some(b=>b.innerText.trim()==='Datenschutzeinstellungen'&&b.getClientRects().length)""")
+              js("""[...document.querySelectorAll('button')].find(b=>b.innerText.trim()==='Datenschutzeinstellungen'&&b.getClientRects().length).click()""")
+              wait("""document.querySelectorAll('input[aria-label^="cookie-group-switch-"]').length>=7""")
+              result=js("""const g=[...document.querySelectorAll('input[aria-label^="cookie-group-switch-"]')];
+                return [g.length,g.filter(b=>b.checked&&b.disabled&&b.getAttribute('aria-label')==='cookie-group-switch-funktionale').length,
+                  g.filter(b=>b.checked&&!b.disabled).length,g.filter(b=>b.checked).length]""")
+              log('consent [groups, required, optional enabled, total enabled]', result)
+              require(result==[7,1,0,1],'unexpected consent')
+              js("""const a=[...document.querySelectorAll('button')].filter(b=>b.innerText.trim()==='Nur erforderliche Cookies'&&b.getClientRects().length);if(a.length!==1)throw Error('consent');a[0].click()""")
+              time.sleep(1.2)
+              wait("""![...document.querySelectorAll('button')].some(b=>b.innerText.trim()==='Nur erforderliche Cookies'&&b.getClientRects().length)""")
+          def addheat():
+              stage('complete pair')
+              js("""const e=document.querySelector('form.cart-add-product input[name=number]');
+              if(!e||!e.form.action.startsWith(location.origin+'/checkout/product/add-by-number'))throw Error('article form');
+              e.value='2421604';e.dispatchEvent(new Event('input',{bubbles:true}));e.form.requestSubmit()""")
+              wait('document.querySelectorAll(".line-item-product.is-default").length===2')
+              wait('document.readyState==="complete"')
+          try:
+              stage('native Safari')
+              require(os.environ['CONSENT']=='necessary' and TARGET in ['iphone','safari'],'wrong scope')
+              d=create_driver()
+              caps=d.capabilities
+              log('platform',{k:safe_text(caps.get(k,'unknown')) for k in ('browserName','browserVersion','platformName','platformVersion')})
+              require(caps.get('browserName','').lower()=='safari','Safari required')
+              if TARGET=='iphone': require(caps.get('platformName','').lower()=='ios','iOS required')
+              else: d.set_window_size(1366,950)
+              d.set_page_load_timeout(55)
+              stage('load VITA')
+              openpage(TAP)
+              consent()
+              window=js("return [innerWidth,/iPhone/.test(navigator.userAgent),/Macintosh/.test(navigator.userAgent)]")
+              log('viewport',window)
+              require((window[0]<=500 and window[1]) if TARGET=='iphone' else (window[0]>=900 and window[2]),'device')
+              buy(TAP,'2421582')
+              openpage(HOT)
+              buy(HOT,'2421604')
+              wait('document.querySelectorAll(".cart-offcanvas .line-item-product").length===2')
+              measure('side')
+              stage('full cart after side')
+              openpage(CART)
+              require(checkpair()['new'],'side transition')
+              remove('2421604')
+              wait('document.body.innerText.includes("2.109,28")')
+              require(not js("return document.body.innerText.includes('bereits den günstigeren Rabatt')"),'unexpected notice')
+              remove('10 % auf ausgewählte Artikel')
+              addheat()
+              baseline=checkpair()
+              require(not baseline['new'] and not baseline['old'],'not clean baseline')
+              stage('same origin frame')
+              openpage(TAP)
+              js("""const f=document.createElement('iframe');f.id='qaVitaFrame';f.src='/checkout/cart';
+                f.style.cssText='position:fixed;inset:0;width:100vw;height:100vh;z-index:2147483647;border:0;background:white';
+                document.body.appendChild(f);""")
+              wait("""document.getElementById('qaVitaFrame').contentDocument?.readyState==='complete'&&document.getElementById('qaVitaFrame').contentDocument?.querySelector('#addPromotionInput')""")
+              measure('submit')
+              measure('reload')
+              stage('top level final price')
+              openpage(CART)
+              final=checkpair()
+              require(final['new'] and not final['old'],'final text')
+              remove('2421604')
+              wait('document.body.innerText.includes("2.109,28")')
+              remove('10 % auf ausgewählte Artikel')
+              remove('2421582')
+              wait('document.body.innerText.includes("Warenkorb ist leer")')
+              print('VITA PASS',TARGET,'empty cart, no checkout')
+          except Exception as exc:
+              print('VITA INCOMPLETE',TARGET,phase,type(exc).__name__)
+              if d:
+                  try:
+                      log('state',js("""return {products:document.querySelectorAll('.line-item-product').length,notices:document.querySelectorAll('.flashbags .alert-content').length,cart:location.pathname==='/checkout/cart',cookieDialog:!![...document.querySelectorAll('button')].find(x=>x.innerText.trim()==='Nur erforderliche Cookies'&&x.getClientRects().length)}"""))
+                  except Exception: pass
+              raise SystemExit(1)
+          finally:
+              if d: d.quit()
+          PY
+      - name: Stop iOS simulator
+        if: always() && matrix.target == 'iphone'
+        run: xcrun simctl shutdown all || true
