@@ -193,6 +193,78 @@ jobs:
               e.value='2421604';e.dispatchEvent(new Event('input',{bubbles:true}));e.form.requestSubmit()""")
               wait('document.querySelectorAll(".line-item-product.is-default").length===2')
               wait('document.readyState==="complete"')
+          def capture():
+              import base64, hashlib, subprocess, pathlib, struct
+              from tempfile import TemporaryDirectory
+              stage('guest cart screenshots only')
+              require(d.current_url.split('?')[0]==CART,'wrong view')
+              wait('document.readyState==="complete"')
+              wait("""[...document.querySelectorAll('.flashbags .alert-content')].some(n=>n.innerText.includes('22,92')&&n.innerText.includes('XMAS10'))""")
+              js("""const a=[...document.querySelectorAll('.flashbags .alert-content')].find(n=>n.innerText.includes('22,92'));
+                const r=a.getBoundingClientRect();if(r.top<60 || r.bottom>innerHeight-35) a.scrollIntoView({block:'center',behavior:'instant'})""")
+              time.sleep(1.0)
+              view=js("""const n=[...document.querySelectorAll('.flashbags .alert-content')].find(n=>n.innerText.includes('22,92'));
+                  const r=n.getBoundingClientRect(),v=n.innerText;
+                  return [innerWidth,innerHeight,Math.round(r.top),Math.round(r.bottom),
+                    v.includes('bereits den günstigeren Rabatt')&&v.includes('XMAS10')&&getComputedStyle(n).visibility==='visible'&&r.height>0,
+                    [...document.querySelectorAll('button')].some(x=>x.innerText.trim()==='Nur erforderliche Cookies'&&x.getClientRects().length>0),
+                    !!document.querySelector('input[type=password],input[autocomplete=cc-number]')];""")
+              log('guest viewport and notice bounds',view)
+              require(view[2]>=0 and view[3]<=view[1]+1 and view[4] and not view[5] and not view[6],'not a clean cart')
+              # Only public guest cart pixels. No unencrypted image, account data or order is published.
+              cert="""-----BEGIN CERTIFICATE-----
+          MIIEITCCAomgAwIBAgIUcR3BnJ8JPJ9DaogJQaoGpGTBU3kwDQYJKoZIhvcNAQEL
+          BQAwIDEeMBwGA1UEAwwVVklUQSBndWVzdCBzY3JlZW5zaG90MB4XDTI2MTIyMzIy
+          MjkyM1oXDTI2MTIyNTIyMjkyM1owIDEeMBwGA1UEAwwVVklUQSBndWVzdCBzY3Jl
+          ZW5zaG90MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAp5HkX9uGbVcz
+          MRCdZz8lqXvoCgTzA0IBH/3a0IG3SpbSn5pWMLC7FXjHwYUnxo/DKbShqY38pcEK
+          URTfUH+XYi77c6R/h6QV/p1mom5y7D7UtAv0xMX4r2ZVvwC7MX1r8ic4lbqkTYA8
+          +18kS9OB3XsZSHPYV0IPJP9cdwIacrSZGRD1+cLzzKrw15xJJO10e2npEnTMF6RR
+          ETW6niyRuaNtqCjf2mp/+MgZ6Nb/ogKDJ3WBQsNh8P05cHRU2pVCcbP9C4TD29la
+          F//dFrQes30RbgNTCzile/08ME1D+p0hptUj1uvrWQVQFqFlWwyamf1ohTW9wgv/
+          2rU+/R6xxZ6z+Nmjd3nYPEq+C323ps6jYsayXJa8shvlDKBEHOgITAi/OP66LO2i
+          TfwvDMSDNigbysu9F9UalyKqQa+MUIiJynY2Rn6u0C+1rH2lMb9sD3OgmLXhhC5G
+          85YvjiZ+iALgK0EuM2T/D535GXwF8fvhXGhdFLQtRszDzgQS9dvnAgMBAAGjUzBR
+          MB0GA1UdDgQWBBT1JFbUODW54wFxgUs9WpFG1MVqyDAfBgNVHSMEGDAWgBT1JFbU
+          ODW54wFxgUs9WpFG1MVqyDAPBgNVHRMBAf8EBTADAQH/MA0GCSqGSIb3DQEBCwUA
+          A4IBgQBcf39vlzqJwvQNalIBzOB1BEUcD/MJog47w+7PCsHZA6Jw4VU5aWDiwgyj
+          IuAwWzefjxniB5cw9VTyKFWSlVGrnlI/X1vHAN7fYJ1djgFl+TDbdmb47esg8YWb
+          mRJ9xuNmnMyFGPrMG3Mb8fojmNevPQOAvPAVtIfDpQYERhJXFn6c7LxNuEyjgqIs
+          y+PEntATBtLLudNjmaGNMHYWnP8yoNfdf5mqxT8/1oD/9E12thdE2uwV9U29D2Dz
+          f8tq1kej1ntGsoZIHSPWB61uPGLnSBSGSrkgHluY7qbe2cjEZYJoFGH1ItyrCCDS
+          Fgx+y/VHmtDzhb2SFWcRDj8zgqsIZGZSCI7631pucBW940xKjQsKszVxQlCPjy7I
+          zwAz/3TNesXaIgJIY1pLIHSd34iheoQUF9hRZSyw0u7BXqJwRzRKHyqo+o4jAx0e
+          cBCQ9de4oPAGwkChHQwIuOXEK5Rfk220vhOcOUvJxQFF1o4rEh7LZzfzq1gA7sz9
+          KB5lmNA=
+          -----END CERTIFICATE-----
+          """
+              def send_png(raw,tag):
+                  require(raw[:8]==b'\x89PNG\r\n\x1a\n','PNG expected')
+                  with TemporaryDirectory() as work:
+                      pem=pathlib.Path(work)/'recipient.pem'
+                      pem.write_text(cert)
+                      sealed=subprocess.run(['openssl','smime','-encrypt','-binary','-aes256','-outform','DER',str(pem)],input=raw,stdout=subprocess.PIPE,check=True).stdout
+                  pathlib.Path(tag+'.p7m').write_bytes(sealed)
+                  enc=base64.b64encode(sealed).decode('ascii')
+                  print('CAPTURE_META',tag,*struct.unpack('>II',raw[16:24]),len(enc),hashlib.sha256(raw).hexdigest())
+                  for i in range(0,len(enc),3072):
+                      print('VITA_PNG_CMS',tag,i,enc[i:i+3072])
+              count=0
+              try:
+                  send_png(d.get_screenshot_as_png(),TARGET)
+                  count+=1
+              except Exception as exc:
+                  print('WebDriver picture unavailable',type(exc).__name__)
+              if TARGET=='iphone':
+                  try:
+                      with TemporaryDirectory() as work:
+                          name=pathlib.Path(work)/'guest.png'
+                          subprocess.run(['xcrun','simctl','io','booted','screenshot',str(name)],check=True,timeout=25)
+                          send_png(name.read_bytes(),'simulator')
+                          count+=1
+                  except Exception as exc:
+                      print('Simulator picture unavailable',type(exc).__name__)
+              require(count>0,'missing capture')
           try:
               stage('native Safari')
               require(os.environ['CONSENT']=='necessary' and TARGET in ['iphone','safari'],'wrong scope')
@@ -217,6 +289,7 @@ jobs:
               stage('full cart after side')
               openpage(CART)
               require(checkpair()['new'],'side transition')
+              capture()
               remove('2421604')
               wait('document.body.innerText.includes("2.109,28")')
               require(not js("return document.body.innerText.includes('bereits den günstigeren Rabatt')"),'unexpected notice')
@@ -245,6 +318,14 @@ jobs:
           finally:
               if d: d.quit()
           PY
+      - name: Temporary encrypted guest screenshots
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: vita-guest-${{ matrix.target }}
+          path: '*.p7m'
+          retention-days: 1
+          if-no-files-found: error
       - name: Stop iOS simulator
         if: always() && matrix.target == 'iphone'
         run: xcrun simctl shutdown all || true
