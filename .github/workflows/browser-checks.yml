@@ -9,7 +9,7 @@ on:
         default: all
         required: true
       apple_runner:
-        description: Kostenloses Standardimage (macos-15 iPhone, macos-15-intel Mac/Apple)
+        description: Kostenloses Intel-Mac-Standardimage für Mac und iPhone
         type: choice
         options: [macos-15-intel, macos-15, macos-26]
         default: macos-15-intel
@@ -24,13 +24,13 @@ permissions:
   contents: read
 jobs:
   public-pdp:
-    if: github.repository == 'badartshoptest/badart-browser-checks' && github.event.repository.private == false && github.ref == 'refs/heads/qa/pdp-safari-2026-12-23' && github.event_name == 'workflow_dispatch' && inputs.consent == 'necessary' && ((inputs.apple_runner == 'macos-15-intel' && (inputs.target == 'apple' || inputs.target == 'safari')) || (inputs.apple_runner == 'macos-15' && inputs.target == 'iphone'))
+    if: github.repository == 'badartshoptest/badart-browser-checks' && github.event.repository.private == false && github.ref == 'refs/heads/qa/pdp-safari-2026-12-23' && github.event_name == 'workflow_dispatch' && inputs.consent == 'necessary' && inputs.apple_runner == 'macos-15-intel' && (inputs.target == 'apple' || inputs.target == 'safari' || inputs.target == 'iphone')
     name: PDP ${{ matrix.target }}
     strategy:
       fail-fast: false
       matrix:
         target: ${{ fromJSON(inputs.target == 'apple' && '["safari","iphone"]' || inputs.target == 'safari' && '["safari"]' || '["iphone"]') }}
-    runs-on: ${{ matrix.target == 'iphone' && 'macos-15' || 'macos-15-intel' }}
+    runs-on: macos-15-intel
     timeout-minutes: 25
     concurrency:
       group: badart-pdp-${{ matrix.target }}
@@ -54,45 +54,15 @@ jobs:
           python -m unittest -v test_mechanism
       - name: Enable Apple Safari driver
         run: sudo /usr/bin/safaridriver --enable
-      - name: Boot iPhone simulator for native Apple Safari
+      - name: Native iPhone Simulator (verified Intel setup)
         if: matrix.target == 'iphone'
         timeout-minutes: 9
+        env:
+          IOS_BACKEND: native
         run: |
           xcodebuild -version
           uname -m
-          python - <<'PY'
-          import json, re, subprocess
-          from pathlib import Path
-          def out(*args):
-              return subprocess.check_output(args, text=True, timeout=90).strip()
-          sdk = tuple(map(int, out("xcrun", "--sdk", "iphonesimulator", "--show-sdk-version").split(".")))
-          devices = json.loads(out("xcrun", "simctl", "list", "devices", "available", "--json"))["devices"]
-          choices = []
-          for runtime, sims in devices.items():
-              if ".iOS-" not in runtime:
-                  continue
-              version = tuple(map(int, re.findall(r"\d+", runtime.split(".iOS-")[1])))
-              if version[0] != sdk[0]:
-                  continue
-              for sim in sims:
-                  name = sim["name"]
-                  if not sim.get("isAvailable") or not name.startswith("iPhone"):
-                      continue
-                  # Prefer a regular recent iPhone, and match the active SDK runtime.
-                  regular = bool(re.fullmatch(r"iPhone \d+", name))
-                  generation = int(re.match(r"iPhone (\d+)", name).group(1)) if re.match(r"iPhone (\d+)", name) else 0
-                  choices.append((version[:2] == sdk[:2], version, regular, generation, name, sim["udid"], sim["state"]))
-          if not choices:
-              raise RuntimeError("No compatible preinstalled iPhone simulator runtime; no downloads")
-          _, version, _, _, name, udid, state = max(choices)
-          print("Native iPhone simulator:", name, ".".join(map(str, version)), "SDK", ".".join(map(str,sdk)), flush=True)
-          caps = {"appium:udid": udid, "appium:deviceName": name, "appium:platformVersion": ".".join(map(str, version))}
-          Path("mobile-capabilities.json").write_text(json.dumps(caps))
-          if state != "Booted":
-              subprocess.run(["xcrun", "simctl", "boot", udid], check=True, timeout=120)
-          subprocess.run(["xcrun", "simctl", "bootstatus", udid, "-b"], check=True, timeout=360)
-          print("Simulator boot completed; no Appium process or store navigation.", flush=True)
-          PY
+          python mobile_setup.py
       - name: Public Quooker product only - no cart, no login
         id: pdp
         run: |
@@ -278,6 +248,8 @@ jobs:
                       options.set_capability("platformName","iOS")
                       options.set_capability("safari:useSimulator",True)
                       options.set_capability("safari:deviceUDID",udid)
+                      options.set_capability("safari:deviceName",caps["appium:deviceName"])
+                      options.set_capability("safari:platformVersion",caps["appium:platformVersion"])
                       driver=webdriver.Safari(options=options, service=service)
                       driver.set_script_timeout(8)
                       require(str(driver.capabilities.get("platformName","")).casefold()=="ios","Not iOS")
