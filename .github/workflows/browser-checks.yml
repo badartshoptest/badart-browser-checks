@@ -1,8 +1,5 @@
 name: BADART Browser- und Geraetepruefung
 on:
-  push:
-    branches: [main]
-    paths: [check_shop.py, mobile_setup.py, test_mechanism.py, requirements.txt, .github/workflows/browser-checks.yml]
   workflow_dispatch:
     inputs:
       target:
@@ -26,26 +23,22 @@ on:
 permissions:
   contents: read
 jobs:
-  baseline:
-    if: github.repository == 'badartshoptest/badart-browser-checks' && github.event.repository.private == false
-    name: ${{ matrix.target }}
-    concurrency:
-      group: badart-target-${{ matrix.target }}-${{ matrix.os == 'macos-15' && (inputs.apple_runner || 'macos-15-intel') || matrix.os }}
-      cancel-in-progress: false
+  public-pdp:
+    if: github.repository == 'badartshoptest/badart-browser-checks' && github.event.repository.private == false && github.ref == 'refs/heads/qa/pdp-safari-2026-12-23' && github.event_name == 'workflow_dispatch' && inputs.consent == 'necessary' && inputs.apple_runner == 'macos-15-intel' && (inputs.target == 'apple' || inputs.target == 'safari' || inputs.target == 'iphone')
+    name: PDP ${{ matrix.target }}
     strategy:
       fail-fast: false
-      max-parallel: 4
       matrix:
-        include: ${{ fromJSON('{"all":[{"target":"android-phone","os":"ubuntu-24.04","mobile":true},{"target":"android-tablet","os":"ubuntu-24.04","mobile":true},{"target":"chrome","os":"windows-2025","mobile":false},{"target":"edge","os":"windows-2025","mobile":false},{"target":"firefox","os":"windows-2025","mobile":false},{"target":"safari","os":"macos-15","mobile":false},{"target":"iphone","os":"macos-15","mobile":true},{"target":"ipad","os":"macos-15","mobile":true}],"desktop":[{"target":"chrome","os":"windows-2025","mobile":false},{"target":"edge","os":"windows-2025","mobile":false},{"target":"firefox","os":"windows-2025","mobile":false},{"target":"safari","os":"macos-15","mobile":false}],"mobile":[{"target":"android-phone","os":"ubuntu-24.04","mobile":true},{"target":"android-tablet","os":"ubuntu-24.04","mobile":true},{"target":"iphone","os":"macos-15","mobile":true},{"target":"ipad","os":"macos-15","mobile":true}],"android-phone":[{"target":"android-phone","os":"ubuntu-24.04","mobile":true}],"android-tablet":[{"target":"android-tablet","os":"ubuntu-24.04","mobile":true}],"chrome":[{"target":"chrome","os":"windows-2025","mobile":false}],"edge":[{"target":"edge","os":"windows-2025","mobile":false}],"firefox":[{"target":"firefox","os":"windows-2025","mobile":false}],"safari":[{"target":"safari","os":"macos-15","mobile":false}],"iphone":[{"target":"iphone","os":"macos-15","mobile":true}],"ipad":[{"target":"ipad","os":"macos-15","mobile":true}],"apple":[{"target":"safari","os":"macos-15","mobile":false},{"target":"iphone","os":"macos-15","mobile":true},{"target":"ipad","os":"macos-15","mobile":true}],"android":[{"target":"android-phone","os":"ubuntu-24.04","mobile":true},{"target":"android-tablet","os":"ubuntu-24.04","mobile":true}]}')[inputs.target || 'all'] }}
-    runs-on: ${{ matrix.os == 'macos-15' && (inputs.apple_runner || 'macos-15-intel') || matrix.os }}
+        target: ${{ fromJSON(inputs.target == 'apple' && '["safari","iphone"]' || inputs.target == 'safari' && '["safari"]' || '["iphone"]') }}
+    runs-on: macos-15-intel
     timeout-minutes: 25
+    concurrency:
+      group: badart-pdp-${{ matrix.target }}
+      cancel-in-progress: false
     env:
       TARGET: ${{ matrix.target }}
-      CONSENT: ${{ inputs.consent || 'necessary' }}
+      CONSENT: necessary
       PYTHONUTF8: '1'
-    defaults:
-      run:
-        shell: bash
     steps:
       - name: Testcode lesen
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
@@ -55,55 +48,204 @@ jobs:
         uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
         with:
           python-version: '3.13'
-      - name: Python-Pakete
-        run: python -m pip install --disable-pip-version-check -r requirements.txt
-      - name: Bericht und Simulatorauswahl selbst pruefen
-        run: python -m unittest -v test_mechanism
-      - name: Safari aktivieren
-        if: matrix.target == 'safari'
+      - name: Public repository package pins and mechanism tests
+        run: |
+          python -m pip install --disable-pip-version-check -r requirements.txt
+          python -m unittest -v test_mechanism
+      - name: Enable Apple Safari driver
         run: sudo /usr/bin/safaridriver --enable
-      - name: Node fuer Appium
-        if: matrix.mobile
+      - name: Node for iOS simulator
+        if: matrix.target == 'iphone'
         uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e
         with:
           node-version: '24'
           package-manager-cache: false
-      - name: Appium installieren
-        if: matrix.mobile
-        run: npm install --global appium@3.9.0
-      - name: Apple-Treiber installieren
-        if: matrix.target == 'iphone' || matrix.target == 'ipad'
+      - name: Set up existing pinned iPhone test stack
+        if: matrix.target == 'iphone'
         run: |
+          npm install --global appium@3.9.0
           python - <<'PY'
           import subprocess
           from mobile_setup import choose_xcuitest_version
-          xcode = subprocess.check_output(['xcodebuild', '-version'], text=True)
-          driver = choose_xcuitest_version(xcode)
-          print(xcode.strip(), flush=True)
-          print('Selected XCUITest driver:', driver, flush=True)
-          subprocess.run(['appium', 'driver', 'install', 'xcuitest@' + driver], check=True)
+          version = choose_xcuitest_version(subprocess.check_output(['xcodebuild','-version'],text=True))
+          subprocess.run(['appium','driver','install','xcuitest@'+version],check=True)
           PY
-      - name: Android-Treiber installieren
-        if: startsWith(matrix.target, 'android-')
+          python mobile_setup.py
+      - name: Public Quooker product only - no cart, no login
+        id: pdp
         run: |
-          appium driver install uiautomator2@8.7.3
-          sudo chmod a+rw /dev/kvm
-      - name: Simulator oder Emulator starten
-        if: matrix.mobile
-        run: python mobile_setup.py
-      - name: Shop-Grundpruefungen ausfuehren
-        id: checks
-        run: python check_shop.py
-      - name: Fehlenden Testlauf kenntlich machen
-        if: always() && steps.checks.outcome != 'success' && steps.checks.outcome != 'failure'
-        run: |
-          echo '## BLOCKED: Shop-Prueflauf wurde nicht ausgefuehrt' >> "$GITHUB_STEP_SUMMARY"
-          echo 'Umgebungsaufbau fehlgeschlagen oder Lauf abgebrochen. Kein Shop-PASS.' >> "$GITHUB_STEP_SUMMARY"
-      - name: Mobile Prozesse beenden
-        if: always() && matrix.mobile
+          python - <<'PY'
+          """Public PDP only. No account data, no cart navigation, no screenshots."""
+          import json
+          import os
+          import statistics
+          import sys
+          import time
+          from urllib.parse import urlsplit
+          from selenium.webdriver.common.by import By
+          from selenium.webdriver.support.ui import WebDriverWait
+          from check_shop import create_driver, TARGET, safe_text
+
+          PDP = "https://www.badart-shop.de/quooker-pro3-fusion-square-kochendwasserspender-fuer-warmwasseranschluss-edelstahl-3fsrvs"
+          BUDGET = {"ttfb": 1500, "domReady": 4000, "load": 6500, "fcp": 2500, "lcp": 2500}
+          report = {"target": TARGET, "status": "BLOCKED", "findings": [], "samples_ms": []}
+
+          def same_page(url):
+              a, b = urlsplit(url), urlsplit(PDP)
+              return (a.scheme, a.netloc, a.path) == (b.scheme, b.netloc, b.path)
+
+          def require(condition, label):
+              if not condition: raise AssertionError(label)
+
+          def only_necessary(driver):
+              labels = {"nur erforderliche cookies", "nur notwendige cookies", "nur technisch notwendige cookies"}
+              def buttons():
+                  return [b for b in driver.find_elements(By.TAG_NAME, "button")
+                          if b.is_displayed() and b.text.strip().casefold() in labels]
+              matches = buttons()
+              require(len(matches) <= 1, "Cookie choice ambiguous")
+              if matches:
+                  matches[0].click()
+                  WebDriverWait(driver, 10).until(lambda _: not buttons())
+                  return True
+              return False
+
+          def timing(driver):
+              WebDriverWait(driver, 15).until(lambda d: d.execute_script(
+                  "const n=performance.getEntriesByType('navigation')[0];return !!(n&&n.loadEventEnd);"))
+              data = driver.execute_script("""
+                const n=performance.getEntriesByType('navigation')[0];
+                const p=performance.getEntriesByType('paint').find(e=>e.name==='first-contentful-paint');
+                return {ttfb:Math.round(n.responseStart-n.startTime),domReady:Math.round(n.domContentLoadedEventEnd-n.startTime),
+                load:Math.round(n.loadEventEnd-n.startTime),fcp:p?Math.round(p.startTime):null,lcp:null};
+              """)
+              # Optional: supported Safari versions can report the buffered LCP entry.
+              try:
+                  data["lcp"] = driver.execute_async_script("""
+                    const done=arguments[arguments.length-1];
+                    if (!window.PerformanceObserver||!(PerformanceObserver.supportedEntryTypes||[]).includes('largest-contentful-paint')) {done(null);return;}
+                    let value=null, observer;
+                    try {observer=new PerformanceObserver(l=>{const e=l.getEntries().pop();if(e)value=Math.round(e.startTime);});
+                    observer.observe({type:'largest-contentful-paint',buffered:true});
+                    setTimeout(()=>{observer.disconnect();done(value);},700);}
+                    catch(_){done(null);}
+                  """)
+              except Exception:
+                  pass
+              return data
+
+          def verify_layout(driver):
+              # All results are fixed boolean labels/numeric geometry; no HTML/field values.
+              r=driver.execute_script("""
+                const q=s=>document.querySelector(s), b=q('.btn-buy'), f=q('.product-detail-features');
+                const tab=[...document.querySelectorAll('.badart-modern-product-tab')].find(e=>e.innerText.trim().toLowerCase()==='zubehör');
+                const p=tab&&document.getElementById(tab.getAttribute('aria-controls'));
+                const c=p&&p.querySelector('.product-box'), img=p&&p.querySelector('.product-image-wrapper');
+                const vis=e=>!!e&&e.getBoundingClientRect().width>0&&e.getBoundingClientRect().height>0;
+                const v=[...document.querySelectorAll('.product-detail-configurator select')];
+                const li=f?[...f.querySelectorAll('li')]:[];
+                const hero=[...document.querySelectorAll('.gallery-slider img,.product-detail-media img,.cms-element-image-gallery img')].find(e=>vis(e)&&e.getBoundingClientRect().width>100);
+                return {width:innerWidth,client:document.documentElement.clientWidth,scroll:document.documentElement.scrollWidth,
+                  iphone:/iPhone/.test(navigator.userAgent),mac:/Macintosh/.test(navigator.userAgent),
+                  product:/quooker/i.test(q('.product-detail-name')?.innerText||''),
+                  price:/\d[\d.]*,\d{2}\s*€/.test(q('.product-detail-price')?.innerText||''),
+                  delivery:!!q('.delivery-information')?.innerText.trim(),
+                  white:getComputedStyle(q('main')).backgroundColor==='rgb(255, 255, 255)',
+                  buy:vis(b)&&!b.disabled&&b.getBoundingClientRect().height>=44&&b.closest('form')?.getAttribute('action')==='/checkout/line-item/add',
+                  selects:v.map(s=>s.options.length),variants:v.every(s=>vis(s)&&!s.disabled&&!!s.value),
+                  benefits:li.length===5&&li.every(e=>e.scrollWidth<=e.clientWidth+2),
+                  skonto:li.some(e=>/3\s*%/.test(e.innerText)&&/Vorkasse/i.test(e.innerText)),
+                  volume:li.some(e=>/5\s*%/.test(e.innerText)&&/5\.000/.test(e.innerText)),
+                  accessory:tab?.getAttribute('aria-expanded')==='true'&&vis(p)&&vis(c)&&vis(img)&&!!c.querySelector('a[href]'),
+                  accessoryImage:img?Math.round(img.getBoundingClientRect().height):0,
+                  contact:vis(q('[aria-label="Kontakt öffnen"]')),
+                  mainImage:!!hero&&hero.complete&&hero.naturalWidth>0
+                };
+              """)
+              report["geometry"]={k:r[k] for k in ("width","client","scroll","accessoryImage","selects")}
+              checks={k:r[k] for k in ("product","price","delivery","white","buy","variants","benefits","skonto","volume","accessory","contact","mainImage")}
+              checks["no_horizontal_overflow"]=r["scroll"]<=r["client"]+2
+              checks["native_device_view"]=(r["iphone"] and r["width"]<=500) if TARGET=="iphone" else (r["mac"] and r["width"]>=900)
+              checks["variant_options"]=r["selects"]==[7,3,2]
+              checks["accessory_image_size"]=r["accessoryImage"]==(180 if TARGET=="iphone" else 210)
+              checks["purchase_button_unobstructed"]=driver.execute_script("""
+                const b=document.querySelector('.btn-buy');if(!b)return false;
+                b.scrollIntoView({block:'center',inline:'nearest'});
+                const r=b.getBoundingClientRect(),e=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);
+                return !!e&&(e===b||b.contains(e));
+              """)
+              report["checks"]=checks
+              report["findings"].extend([k+" failed" for k,v in checks.items() if not v])
+
+          def run():
+              driver=None
+              phase="driver startup"
+              try:
+                  require(TARGET in ("safari","iphone"),"Wrong target")
+                  try: driver=create_driver()
+                  except Exception as exc:
+                      # One bounded native fallback, only before any shop page; no retry of shop interactions.
+                      if TARGET!="iphone":raise
+                      report["initial_mobile_driver_failure"]=safe_text(type(exc).__name__)
+                      os.environ["IOS_BACKEND"]="native"
+                      driver=create_driver()
+                  caps=driver.capabilities
+                  report["environment"]={k:safe_text(caps.get(k,"not reported")) for k in ("browserName","browserVersion","platformName","platformVersion")}
+                  require(str(caps.get("browserName","")).casefold()=="safari","Not Safari")
+                  if TARGET=="iphone":
+                      require(str(caps.get("platformName","")).casefold()=="ios","Not iOS")
+                  else: driver.set_window_size(1366,950)
+                  driver.set_page_load_timeout(45)
+                  driver.set_script_timeout(8)
+                  phase="public product navigation"
+                  clicked=0
+                  for _ in range(3):
+                      driver.get(PDP)
+                      require(same_page(driver.current_url),"Unexpected product URL")
+                      WebDriverWait(driver,15).until(lambda d:d.find_element(By.CSS_SELECTOR,".product-detail-name").is_displayed())
+                      report["samples_ms"].append(timing(driver))
+                      phase="necessary consent"
+                      if only_necessary(driver):clicked+=1
+                      require(same_page(driver.current_url),"Unexpected consent destination")
+                      phase="public product navigation"
+                  report["necessary_cookie_clicks"]=clicked
+                  phase="layout"
+                  verify_layout(driver)
+                  phase="timing"
+                  medians={}
+                  for k,limit in BUDGET.items():
+                      vals=[s[k] for s in report["samples_ms"] if isinstance(s.get(k),(float,int)) and s[k]>0]
+                      medians[k]=round(statistics.median(vals)) if vals else None
+                      if (k in ("ttfb","domReady","load") and len(vals)!=3) or (vals and medians[k]>limit):
+                          report["findings"].append(k+" timing budget failed")
+                  report["median_ms"]=medians
+                  report["threshold_ms"]=BUDGET
+                  report["status"]="FAIL" if report["findings"] else "PASS"
+              except AssertionError as exc:
+                  report["findings"].append(str(exc));report["status"]="FAIL"
+              except Exception as exc:
+                  report["findings"].append(phase+": "+safe_text(type(exc).__name__))
+              finally:
+                  if driver:
+                      try: driver.quit()
+                      except Exception:
+                          report["status"]="BLOCKED";report["findings"].append("Driver cleanup failure")
+                  text=json.dumps(report,indent=2,ensure_ascii=True)
+                  print(text,flush=True)
+                  if os.environ.get("GITHUB_STEP_SUMMARY"):
+                      with open(os.environ["GITHUB_STEP_SUMMARY"],"a",encoding="utf-8") as f:
+                          f.write("## Public PDP: "+report["status"]+"\n\n```json\n"+text+"\n```\n")
+              return {"PASS":0,"FAIL":1,"BLOCKED":2}[report["status"]]
+
+          if __name__ == "__main__":
+              sys.exit(run())
+          PY
+      - name: Mark missing run as BLOCKED
+        if: always() && steps.pdp.outcome != 'success' && steps.pdp.outcome != 'failure'
+        run: echo 'BLOCKED - no product acceptance' >> "$GITHUB_STEP_SUMMARY"
+      - name: Stop temporary iPhone infrastructure
+        if: always() && matrix.target == 'iphone'
         timeout-minutes: 2
         run: |
           pkill -f '[a]ppium' || true
-          if [[ "$RUNNER_OS" == 'macOS' ]]; then xcrun simctl shutdown all || true; fi
-          if [[ "$RUNNER_OS" == 'Linux' ]]; then "$ANDROID_HOME/platform-tools/adb" emu kill || true; fi
-
+          xcrun simctl shutdown all || true
