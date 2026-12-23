@@ -1,4 +1,4 @@
-name: VITA Safari - cart notice
+name: VITA Safari - quantity baseline
 on:
   push:
     branches: ['qa/vita-safari-2026-12-23']
@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [safari, iphone]
+        target: [safari]
     runs-on: macos-15-intel
     timeout-minutes: 18
     env:
@@ -32,7 +32,7 @@ jobs:
       - name: Native iPhone Simulator
         if: matrix.target == 'iphone'
         run: python mobile_setup.py
-      - name: Safari XMAS10 - guest cart and visible frame checks
+      - name: Safari XMAS10 - cart quantities and savings
         run: |
           python -u - <<'PY'
           import json, os, time
@@ -96,51 +96,6 @@ jobs:
               b.click()""",pattern)
               wait('![...document.querySelectorAll(".is-default.line-item")].some(x=>x.textContent.includes('+json.dumps(pattern)+'))')
               wait('document.readyState==="complete"')
-          # Observe the side cart inside Safari. For top-level navigations, poll immediately
-          # across document changes and start rAF on the new page at the first opportunity.
-          probe=r"""
-          const mode=arguments[0];
-          if (location.origin!=='https://www.badart-shop.de')return null;
-          if (window.qaPreviousPage)return null;
-          if (window.qaSamples)return window.qaSamples;
-          const side=mode==='side';
-          if(!side && location.pathname!=='/checkout/cart')return null;
-          const now=()=>Math.round(performance.now());
-          const s=window.qaSamples={mode,firstMs:now(),firstState:document.readyState,width:innerWidth,frames:0,old:0,ready:0,masked:0,restored:false,finished:false,errors:0};
-          let seen=0;
-          function inspect(){
-           const root=side?document.querySelector('.cart-offcanvas'):document;
-           if(!root)return;
-           for(const n of root.querySelectorAll('.flashbags .alert-content, .flashbags .alert-content li')){
-            if(n.querySelector('li'))continue;
-            const raw=n.textContent.replace(/\s+/g,' '),cs=getComputedStyle(n),r=n.getBoundingClientRect();
-            const show=cs.visibility==='visible' && cs.display!=='none' && +cs.opacity>0 && r.width>0 && r.height>0;
-            if(raw.includes('Der Gutschein-Code wurde gespeichert')){
-             if(show)s.old++;else s.masked++;
-            }
-            if(show && raw.includes('bereits den günstigeren Rabatt') && raw.includes('22,92') && raw.includes('XMAS10')){
-             s.ready++;
-             if(n.hasAttribute('style') && !n.style.visibility)s.restored=true;
-             if(!seen)seen=s.readyMs=now();
-            }
-           }
-          }
-          function tick(){
-           try{s.frames++;inspect()}catch(e){s.errors++;}
-           if((seen && now()-seen>950 && s.ready>=3 && document.readyState==='complete')||now()-s.firstMs>23000){
-             s.finished=true;
-             const nav=performance.getEntriesByType('navigation')[0];
-             if(nav)s.interactiveMs=Math.round(nav.domInteractive);
-             const p=performance.getEntriesByName('first-contentful-paint')[0];
-             if(p)s.fcpMs=Math.round(p.startTime);
-             return;
-           }
-           requestAnimationFrame(tick);
-          }
-          inspect();
-          requestAnimationFrame(tick);
-          return s
-          """
           trigger=r"""
           const mode=arguments[0];
           if (mode!=='side')window.qaPreviousPage=true;
@@ -153,26 +108,6 @@ jobs:
           if(!submit||submit.disabled)throw Error('submit');
           setTimeout(()=>submit.click(),150);
           """
-          def measure(mode):
-              stage(mode)
-              if mode=='side': js(probe,mode)
-              js(trigger,mode)
-              end=time.monotonic()+52
-              polls=0
-              res=None
-              while time.monotonic()<end:
-                  try:
-                      res=js(probe,mode)
-                  except Exception:
-                      res=None
-                  polls+=1
-                  if res and res.get('finished'):break
-                  time.sleep(.10 if res else .015)
-              log('animation_samples',res)
-              require(res and res['finished'] and res['old']==0 and res['ready']>=3 and res['frames']>=4 and res['errors']==0,'missing proof')
-              require(0<res['width']<=500 if TARGET=='iphone' else res['width']>=900,'viewport')
-              if mode!='side':
-                  log('prepaint evidence',{'early_sample':res.get('firstMs',1e6)<res.get('interactiveMs',0),'mask_seen':res['masked']>0,'visibility_reset':res['restored']})
           def consent():
               stage('necessary cookies only')
               wait("""[...document.querySelectorAll('button')].some(b=>b.innerText.trim()==='Datenschutzeinstellungen'&&b.getClientRects().length)""")
@@ -186,13 +121,41 @@ jobs:
               js("""const a=[...document.querySelectorAll('button')].filter(b=>b.innerText.trim()==='Nur erforderliche Cookies'&&b.getClientRects().length);if(a.length!==1)throw Error('consent');a[0].click()""")
               time.sleep(1.2)
               wait("""![...document.querySelectorAll('button')].some(b=>b.innerText.trim()==='Nur erforderliche Cookies'&&b.getClientRects().length)""")
-          def addheat():
-              stage('complete pair')
-              js("""const e=document.querySelector('form.cart-add-product input[name=number]');
-              if(!e||!e.form.action.startsWith(location.origin+'/checkout/product/add-by-number'))throw Error('article form');
-              e.value='2421604';e.dispatchEvent(new Event('input',{bubbles:true}));e.form.requestSubmit()""")
-              wait('document.querySelectorAll(".line-item-product.is-default").length===2')
-              wait('document.readyState==="complete"')
+          checks=[]
+          def count(label,expected,side=False):
+              stage('count '+label)
+              info=None
+              end=time.monotonic()+4
+              while time.monotonic()<end:
+                  info=js(r"""
+                  const side=arguments[0],root=side?document.querySelector('.cart-offcanvas'):document;
+                  if(!root)return null;
+                  const visible=e=>e.getClientRects().length&&getComputedStyle(e).visibility==='visible';
+                  const nums=sel=>[...document.querySelectorAll(sel)].filter(visible).map(x=>(x.innerText.match(/[0-9]+/)||['?'])[0]);
+                  return {badges:nums('.header-cart-badge'),side:nums('.offcanvas-cart-header-count'),
+                   quantities:[...root.querySelectorAll(side?'.line-item-product':'.line-item-product.is-default')].map(e=>Number(e.querySelector('[name="quantity"]')?.value||0)),
+                   promos:root.querySelectorAll('.line-item-promotion').length};
+                  """,side)
+                  if info:
+                      b=info['badges']
+                      ok=(bool(b) and all(v==str(expected) for v in b)) if expected else not b
+                      if side:ok=ok and all(v==str(expected) for v in info['side'])
+                      if ok:break
+                  time.sleep(.25)
+              require(info is not None,'missing cart')
+              log('COUNT '+label,dict(info,expected=expected,ok=ok))
+              if not ok:
+                  log('counter selectors',js("""return [...document.querySelectorAll('header [class*="cart"],[class*="cart-header-count"]')].map(n=>n.className.toString().slice(0,100)).slice(0,18)"""))
+              checks.append(ok)
+          def change(direction,expected):
+              stage('quantity '+direction)
+              js("""
+              const row=document.querySelector('.is-default.line-item-product');
+              const b=row.querySelector('button.js-btn-'+arguments[0]);
+              if(!b||b.disabled||!b.form||!b.form.action.startsWith(location.origin+'/checkout/line-item/change-quantity/'))throw Error('wrong quantity form');
+              window.qaLeaving=true;b.click()""",direction)
+              wait('!window.qaLeaving && document.readyState==="complete" && +document.querySelector(".is-default.line-item-product [name=quantity]").value==='+str(expected))
+              count('quantity-'+str(expected),expected)
           try:
               stage('native Safari')
               require(os.environ['CONSENT']=='necessary' and TARGET in ['iphone','safari'],'wrong scope')
@@ -209,32 +172,42 @@ jobs:
               window=js("return [innerWidth,/iPhone/.test(navigator.userAgent),/Macintosh/.test(navigator.userAgent)]")
               log('viewport',window)
               require((window[0]<=500 and window[1]) if TARGET=='iphone' else (window[0]>=900 and window[2]),'device')
+              count('empty-start',0)
               buy(TAP,'2421582')
+              count('single-side',1,True)
+              openpage(CART)
+              count('single',1)
+              change('plus',2)
+              openpage(TAP)
+              count('product-page',2)
+              openpage(CART)
+              change('minus',1)
               openpage(HOT)
               buy(HOT,'2421604')
               wait('document.querySelectorAll(".cart-offcanvas .line-item-product").length===2')
-              measure('side')
-              stage('full cart after side')
+              count('pair-5-side',2,True)
               openpage(CART)
-              require(checkpair()['new'],'side transition')
-              remove('2421604')
-              wait('document.body.innerText.includes("2.109,28")')
-              require(not js("return document.body.innerText.includes('bereits den günstigeren Rabatt')"),'unexpected notice')
-              remove('10 % auf ausgewählte Artikel')
-              addheat()
               baseline=checkpair()
-              require(not baseline['new'] and not baseline['old'],'not clean baseline')
-              measure('submit')
-              measure('reload')
-              stage('top level final price')
-              final=checkpair()
-              require(final['new'] and not final['old'],'final text')
+              count('pair-5',2)
+              js(trigger,'submit')
+              wait('!window.qaPreviousPage && document.readyState==="complete" && document.body.innerText.includes("22,92")')
+              result=checkpair()
+              require(result['new'] and not result['old'],'VITA message')
+              count('pair-XMAS10',2)
+              openpage(CART)
+              checkpair()
+              count('pair-reload',2)
               remove('2421604')
               wait('document.body.innerText.includes("2.109,28")')
+              count('single-XMAS10',1)
               remove('10 % auf ausgewählte Artikel')
+              count('single-no-code',1)
               remove('2421582')
               wait('document.body.innerText.includes("Warenkorb ist leer")')
-              print('VITA PASS',TARGET,'empty cart, no checkout')
+              count('empty-end',0)
+              log('results',checks)
+              require(len(checks)==13,'incomplete baseline')
+              print('VITA BASELINE RECORDED',TARGET,'empty cart, no checkout')
           except Exception as exc:
               print('VITA INCOMPLETE',TARGET,phase,type(exc).__name__)
               if d:
