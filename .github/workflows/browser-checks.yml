@@ -83,6 +83,7 @@ jobs:
           import time
           from urllib.parse import urlsplit
           from selenium.webdriver.common.by import By
+          from selenium.common.exceptions import StaleElementReferenceException
           from selenium.webdriver.support.ui import WebDriverWait
           from check_shop import create_driver, TARGET, safe_text
 
@@ -98,17 +99,34 @@ jobs:
               if not condition: raise AssertionError(label)
 
           def only_necessary(driver):
-              labels = {"nur erforderliche cookies", "nur notwendige cookies", "nur technisch notwendige cookies"}
+              # The cookie manager can replace DOM nodes while the page initializes.
+              # Enumerate and check the visible labels atomically in the page; re-resolve
+              # only on a stale element, never choose an alternative consent button.
+              labels = ["nur erforderliche cookies", "nur notwendige cookies", "nur technisch notwendige cookies"]
               def buttons():
-                  return [b for b in driver.find_elements(By.TAG_NAME, "button")
-                          if b.is_displayed() and b.text.strip().casefold() in labels]
-              matches = buttons()
-              require(len(matches) <= 1, "Cookie choice ambiguous")
-              if matches:
-                  matches[0].click()
-                  WebDriverWait(driver, 10).until(lambda _: not buttons())
-                  return True
-              return False
+                  return driver.execute_script("""
+                    const labels=arguments[0];
+                    const visible=e=>e.getClientRects().length>0 &&
+                        getComputedStyle(e).visibility==='visible' && !e.disabled;
+                    return [...document.querySelectorAll('button')].filter(e=>
+                        visible(e)&&labels.includes((e.innerText||'').trim().toLowerCase()));
+                  """,labels)
+              for attempt in range(3):
+                  try:
+                      matches=buttons()
+                      require(len(matches)<=1,"Cookie choice ambiguous")
+                      if not matches:
+                          return False
+                      matches[0].click()
+                      def closed(_):
+                          return not buttons()
+                      WebDriverWait(driver,10,ignored_exceptions=(StaleElementReferenceException,)).until(closed)
+                      return True
+                  except StaleElementReferenceException:
+                      if attempt==2:
+                          raise
+                      time.sleep(.25)
+              raise RuntimeError("Necessary cookie control could not be resolved")
 
           def timing(driver):
               WebDriverWait(driver, 15).until(lambda d: d.execute_script(
