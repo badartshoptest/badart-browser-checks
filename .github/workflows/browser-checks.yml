@@ -120,35 +120,47 @@ jobs:
           def require(condition, label):
               if not condition: raise AssertionError(label)
 
-          def only_necessary(driver):
-              # The cookie manager can replace DOM nodes while the page initializes.
-              # Enumerate and check the visible labels atomically in the page; re-resolve
-              # only on a stale element, never choose an alternative consent button.
-              labels = ["nur erforderliche cookies", "nur notwendige cookies", "nur technisch notwendige cookies"]
-              def buttons():
-                  return driver.execute_script("""
-                    const labels=arguments[0];
-                    const visible=e=>e.getClientRects().length>0 &&
-                        getComputedStyle(e).visibility==='visible' && !e.disabled;
-                    return [...document.querySelectorAll('button')].filter(e=>
-                        visible(e)&&labels.includes((e.innerText||'').trim().toLowerCase()));
+          def only_necessary(driver, initial):
+              # Verified against actual native iPhone Safari on the same shop:
+              # open the consent settings, confirm only the required group is
+              # enabled, then activate the uniquely labeled necessary-only control
+              # atomically in the DOM. Native WebDriver element.click timed out.
+              labels=["Nur erforderliche Cookies","Nur notwendige Cookies","Nur technisch notwendige Cookies"]
+              visible_buttons="""const visible=e=>e.getClientRects().length>0 &&
+                   getComputedStyle(e).visibility==='visible' && !e.disabled;
+                   const matching=labels=>[...document.querySelectorAll('button')].filter(e=>
+                       visible(e)&&labels.includes((e.innerText||'').trim()));"""
+              def count(labels):
+                  return driver.execute_script(visible_buttons+"return matching(arguments[0]).length;",labels)
+              def click_exact(labels):
+                  driver.execute_script(visible_buttons+"""
+                    const matches=matching(arguments[0]);
+                    if(matches.length!==1)throw Error('Cookie selection not unique');
+                    matches[0].click();
                   """,labels)
-              for attempt in range(3):
-                  try:
-                      matches=buttons()
-                      require(len(matches)<=1,"Cookie choice ambiguous")
-                      if not matches:
-                          return False
-                      matches[0].click()
-                      def closed(_):
-                          return not buttons()
-                      WebDriverWait(driver,10,ignored_exceptions=(StaleElementReferenceException,)).until(closed)
-                      return True
-                  except StaleElementReferenceException:
-                      if attempt==2:
-                          raise
-                      time.sleep(.25)
-              raise RuntimeError("Necessary cookie control could not be resolved")
+              wait=WebDriverWait(driver,15,ignored_exceptions=(StaleElementReferenceException,))
+              # A fresh session must positively demonstrate the required-only
+              # choice; on later page loads do not reopen settings unless the
+              # explicit necessary-only consent prompt is actually visible.
+              if not initial and count(labels)==0:
+                  report.setdefault("consent_followups",[]).append("no necessary-only prompt")
+                  return False
+              wait.until(lambda d:count(["Datenschutzeinstellungen"])==1)
+              click_exact(["Datenschutzeinstellungen"])
+              wait.until(lambda d:d.execute_script(
+                  """return document.querySelectorAll('input[aria-label^="cookie-group-switch-"]').length>=7;"""))
+              groups=driver.execute_script("""
+                  const g=[...document.querySelectorAll('input[aria-label^="cookie-group-switch-"]')];
+                  return [g.length,g.filter(b=>b.checked&&b.disabled&&b.getAttribute('aria-label')==='cookie-group-switch-funktionale').length,
+                    g.filter(b=>b.checked&&!b.disabled).length,g.filter(b=>b.checked).length];
+              """)
+              report.setdefault("necessary_cookie_groups",[]).append(groups)
+              require(groups==[7,1,0,1],"Unexpected consent groups or enabled optional cookies")
+              wait.until(lambda d:count(labels)==1)
+              click_exact(labels)
+              time.sleep(1.2)
+              wait.until(lambda d:count(labels)==0)
+              return True
 
           def timing(driver):
               WebDriverWait(driver, 15).until(lambda d: d.execute_script(
@@ -308,14 +320,14 @@ jobs:
                   phase="public product navigation"
                   clicked=0
                   report["resource_diagnostics"]=[]
-                  for _ in range(3):
+                  for sample_index in range(3):
                       driver.get(PDP)
                       require(same_page(driver.current_url),"Unexpected product URL")
                       WebDriverWait(driver,15).until(lambda d:d.find_element(By.CSS_SELECTOR,".product-detail-name").is_displayed())
                       report["samples_ms"].append(timing(driver))
                       report["resource_diagnostics"].append(resource_diagnostic(driver))
                       phase="necessary consent"
-                      if only_necessary(driver):clicked+=1
+                      if only_necessary(driver, initial=(sample_index==0)):clicked+=1
                       require(same_page(driver.current_url),"Unexpected consent destination")
                       phase="public product navigation"
                   report["necessary_cookie_clicks"]=clicked
