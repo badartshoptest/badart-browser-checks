@@ -278,8 +278,9 @@ jobs:
                   js("""const f=document.querySelector(arguments[0]),o=[...f.options].find(x=>x.textContent.trim()===arguments[1]&&!x.disabled);if(!o||!f.getClientRects().length)throw Error('country control');f.scrollIntoView({block:'center'});f.value=o.value;f.dispatchEvent(new Event('input',{bubbles:true}));f.dispatchEvent(new Event('change',{bubbles:true}))""",selector,name)
               def inspect_vat(where,rate):
                   stage(where+' '+rate)
+                  time.sleep(1.0)
                   def read():
-                      return js(r"""const mini=arguments[0]==='mini',r=document.querySelector(mini?'.cart-offcanvas.show':'main');if(!r||r.querySelector('.badart-mini-prices-pending'))return null;
+                      return js(r"""const mini=arguments[0]==='mini',r=document.querySelector(mini?'.cart-offcanvas.show':'main');if(!r||document.readyState==='loading'||r.querySelector('.badart-mini-prices-pending'))return null;
                       const t=e=>e?.textContent.trim().replace(/\s+/g,' ')||'',q=s=>r.querySelector(s),price=e=>{const m=t(e).match(/([\d.]+),(\d{2})\s*€/);return m?Number(m[1].replace(/\./g,'')+m[2]):null};
                       const dt=s=>[...r.querySelectorAll('.checkout-aside-summary-list dt')].find(e=>t(e).startsWith(s))?.nextElementSibling;
                       const v=q(mini?'.badart-mini-vat span:first-child':'dt.summary-tax'),tax=q(mini?'.badart-mini-vat span:last-child':'dd.summary-tax'),total=q(mini?'.badart-mini-grandtotal strong:last-child':'dd.checkout-aside-summary-total');
@@ -297,6 +298,7 @@ jobs:
                   check(where+' '+rate+' totals and no warning',s['total']==s['shipping']+s['sub'] and s['visible'] and not s['warning'])
                   if where!='mini':check(where+' gross net VAT',abs(s['total']-s['net']-(s['tax'] or 0))<=1)
                   return [s['total'],s['tax'] or 0,s['shipping']]
+              check('early standard shipping filter loaded',js("return [...document.head.querySelectorAll('script')].some(s=>s.textContent.includes('standard-country replacement'))"))
               vals={}
               vals['19']=inspect_vat('main','19')
               for name,rate in [('Frankreich','20'),('Schweiz','CH'),('Deutschland','19')]:
