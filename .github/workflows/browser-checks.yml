@@ -186,18 +186,14 @@ jobs:
                   return {"diagnostic_unavailable":safe_text(type(exc).__name__)}
 
           def iphone_purchase_button_unobstructed(driver):
-              # Scroll is not an instantaneous operation on iOS Safari.
-              # Wait for stable browser geometry, then require exactly the same
-              # center-point hit test as before. No click, CSS change or retry.
-              started=driver.execute_script("""
-                const b=document.querySelector('.btn-buy');
-                if(!b)return false;
-                b.scrollIntoView({block:'center',inline:'nearest'});
-                return true;
-              """)
-              diag={"scroll_started":bool(started),"states":[],"stable":False}
+              # Preserve the same center-point hit test. A real user may scroll
+              # naturally; if the WebDriver's DOM scroll does not move, use only
+              # a genuine native touch swipe in a noninteractive gutter.
+              from selenium.webdriver.common.actions.action_builder import ActionBuilder
+              from selenium.webdriver.common.actions.pointer_input import PointerInput
+              from selenium.webdriver.common.actions import interaction
+              diag={"scroll_started":False,"states":[],"stable":False,"native_swipes":[]}
               report["purchase_button_diagnostic"]=diag
-              if not started:return False
               probe="""
                 const b=document.querySelector('.btn-buy');if(!b)return {missing:true};
                 const r=b.getBoundingClientRect(),v=window.visualViewport;
@@ -217,7 +213,14 @@ jobs:
                   e.closest('.product-detail-buy')?'product_buy_area':'other';
                 const tag=e?e.tagName.toLowerCase():'none';
                 const st=e?getComputedStyle(e):null;
-                return {rect:rect(r),center:[round(x),round(y)],viewport,layout:[innerWidth,innerHeight],
+                const root=document.scrollingElement,body=document.body,html=document.documentElement;
+                const shape=n=>n?{client:n.clientHeight,scroll_height:n.scrollHeight,scroll_top:round(n.scrollTop),
+                  overflow_y:getComputedStyle(n).overflowY,position:getComputedStyle(n).position,touch_action:getComputedStyle(n).touchAction}:null;
+                const path=[];for(let p=b.parentElement;p&&path.length<5;p=p.parentElement){
+                  const a=shape(p);
+                  if(a.scroll_height>a.client+2||['hidden','clip','scroll','auto'].includes(a.overflow_y))path.push(a);
+                }
+                return {document_scroll:shape(root),body_scroll:shape(body),html_scroll:shape(html),scroll_ancestors:path,rect:rect(r),center:[round(x),round(y)],viewport,layout:[innerWidth,innerHeight],
                   scroll:[round(scrollX),round(scrollY)],in_viewport:inViewport,
                   enabled:!b.disabled,hit:!!e&&(e===b||b.contains(e)),
                   top_category:cat,top_tag:['button','a','div','span','img','svg','path','main','header','footer','body','html','input','label'].includes(tag)?tag:'other',
@@ -225,29 +228,97 @@ jobs:
                   top_position:st&&['static','relative','absolute','fixed','sticky'].includes(st.position)?st.position:null,
                   top_z_index:st&&Number.isFinite(Number(st.zIndex))?Number(st.zIndex):null};
               """
-              start=time.monotonic()
-              previous=None
-              stable_since=None
-              while time.monotonic()-start<8:
-                  state=driver.execute_script(probe)
-                  if state.get("missing"):
-                      diag["status"]="missing";return False
-                  # A single transient hit is not enough; require settled
-                  # scroll, viewport, geometry and the actual hit target.
-                  key=json.dumps(state,sort_keys=True)
-                  now=time.monotonic()
-                  if key!=previous:
-                      diag["states"].append(dict(state,elapsed_ms=round((now-start)*1000)))
-                      previous=key
-                      stable_since=now
-                  if now-start>=1 and now-stable_since>=0.75:
-                      diag["stable"]=True
-                      diag["final"]=state
-                      diag["status"]="clear" if state["hit"] and state["in_viewport"] and state["enabled"] else "blocked"
-                      return diag["status"]=="clear"
-                  time.sleep(0.25)
-              diag["status"]="geometry_not_stable"
-              return False
+              def settled(stage):
+                  start=time.monotonic()
+                  previous=None
+                  stable_since=None
+                  while time.monotonic()-start<8:
+                      state=driver.execute_script(probe)
+                      if state.get("missing"):
+                          return None
+                      key=json.dumps(state,sort_keys=True)
+                      now=time.monotonic()
+                      if key!=previous:
+                          diag["states"].append(dict(state,stage=stage,elapsed_ms=round((now-start)*1000)))
+                          previous=key
+                          stable_since=now
+                      if now-start>=1 and now-stable_since>=0.75:
+                          diag["stable"]=True
+                          return state
+                      time.sleep(0.25)
+                  return None
+              before=driver.execute_script(probe)
+              if before.get("missing"):
+                  diag["status"]="missing";return False
+              diag["before"]=before
+              started=driver.execute_script("""
+                const b=document.querySelector('.btn-buy');
+                if(!b)return false;
+                b.scrollIntoView({block:'center',inline:'nearest'});
+                return true;
+              """)
+              diag["scroll_started"]=bool(started)
+              if not started:return False
+              state=settled("dom_scroll")
+              for attempt in range(5):
+                  if state is None:break
+                  if state["in_viewport"]:break
+                  # If the center is offscreen, find a single safe vertical
+                  # gesture path: all sampled points must be outside controls,
+                  # labels, forms, interactive roles, overlays and links.
+                  # No click/tap or navigation is executed.
+                  coords=driver.execute_script("""
+                    const v=window.visualViewport,w=Math.floor(v?v.width:innerWidth),h=Math.floor(v?v.height:innerHeight);
+                    const b=document.querySelector('.btn-buy');if(!b)return null;
+                    const r=b.getBoundingClientRect(),down=r.top+r.height/2>h;
+                    const y1=Math.floor(h*(down?.79:.28)),y2=Math.floor(h*(down?.28:.79));
+                    const forbidden='a,button,input,select,textarea,label,form,summary,[contenteditable],[onclick],[role="button"],[role="link"],[role="menuitem"],[role="dialog"],[tabindex],.offcanvas,.modal,.cookie-permission-container,.cookie-configuration,.header-main,.nav-main,.footer-main';
+                    for(const x of [6,w-7,12,w-13,Math.floor(w*.10),Math.floor(w*.90)]){
+                      if(x<0||x>=w)continue;
+                      let safe=true;
+                      for(let i=0;i<=12;i++){
+                        const y=Math.round(y1+(y2-y1)*i/12),e=document.elementFromPoint(x,y);
+                        if(!e||e.closest(forbidden)||getComputedStyle(e).cursor==='pointer'){safe=false;break;}
+                      }
+                      if(safe)return {x,y1,y2};
+                    }
+                    return null;
+                  """)
+                  if not coords:
+                      diag["native_swipes"].append({"attempt":attempt+1,"status":"no_safe_swipe_path"})
+                      break
+                  item={"attempt":attempt+1,"coordinates":coords,"before_scroll":state["scroll"],"before_center":state["center"]}
+                  diag["native_swipes"].append(item)
+                  finger=PointerInput(interaction.POINTER_TOUCH,"safeScroll")
+                  actions=ActionBuilder(driver,mouse=finger)
+                  try:
+                      finger.create_pointer_move(duration=0,x=coords["x"],y=coords["y1"],origin="viewport")
+                      finger.create_pointer_down(button=0)
+                      finger.create_pointer_move(duration=650,x=coords["x"],y=coords["y2"],origin="viewport")
+                      finger.create_pointer_up(0)
+                      actions.perform()
+                      item["status"]="performed"
+                  except Exception as exc:
+                      item["status"]="native_swipe_unavailable"
+                      item["error"]=safe_text(type(exc).__name__)
+                      try:actions.clear_actions()
+                      except Exception:pass
+                      break
+                  require(same_page(driver.current_url),"Unexpected swipe destination")
+                  new_state=settled("native_swipe_"+str(attempt+1))
+                  if new_state is None:
+                      state=None;break
+                  item["after_scroll"]=new_state["scroll"]
+                  item["after_center"]=new_state["center"]
+                  moved=new_state["scroll"]!=state["scroll"] or abs(new_state["center"][1]-state["center"][1])>3
+                  state=new_state
+                  if not moved:
+                      item["status"]="no_scroll_movement";break
+              if state is None:
+                  diag["status"]="geometry_not_stable";return False
+              diag["final"]=state
+              diag["status"]="clear" if state["hit"] and state["in_viewport"] and state["enabled"] else "blocked"
+              return diag["status"]=="clear"
 
           def verify_layout(driver):
               # All results are fixed boolean labels/numeric geometry; no HTML/field values.
@@ -457,6 +528,12 @@ jobs:
                       summary["purchase_button_diagnostic"]["observed_states"]=len(diag["states"])
                       if diag["states"]:summary["purchase_button_diagnostic"]["last_state"]=diag["states"][-1]
                   print("PDP_ACCEPTANCE "+json.dumps(summary,ensure_ascii=True,separators=(",",":")),flush=True)
+                  # Short delay evidence for each sample, before verbose logs.
+                  for index,resource in enumerate(report.get("resource_diagnostics",[])):
+                      groups=resource.get("groups",{})
+                      last=sorted(groups.items(),key=lambda kv:kv[1].get("last_end_ms",0),reverse=True)[:3]
+                      slow=sorted(groups.items(),key=lambda kv:kv[1].get("max_ms",0),reverse=True)[:3]
+                      print("PDP_RESOURCE "+json.dumps({"sample":index+1,"count":resource.get("count"),"last":last,"slow":slow},separators=(",",":")),flush=True)
                   text=json.dumps(report,indent=2,ensure_ascii=True)
                   print(text,flush=True)
                   if os.environ.get("GITHUB_STEP_SUMMARY"):
