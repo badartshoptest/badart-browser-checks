@@ -114,7 +114,7 @@ jobs:
               const t=e=>e?e.textContent.trim():'';
               const p=e=>{const m=t(e).match(/^([−-]?)\s*([\d.]+),(\d{2})\s*€\s*\*?$/);return m?(m[1]?-1:1)*Number(m[2].replace(/\./g,'')+m[3]):null;};
               const dl=document.querySelector('main .checkout-aside-summary-list');
-              const field=document.querySelector('[data-badart-payment-choice=main] select');
+              const field=document.querySelector('[data-badart-payment-choice=main] select[id^=badart-payment-choice-]');
               if(!dl||!field)return null;
               const terms=[...dl.querySelectorAll('dt')];
               const val=label=>p(terms.find(e=>t(e)===label)?.nextElementSibling);
@@ -124,28 +124,32 @@ jobs:
               const product=rows.map(e=>p(e.querySelector('.line-item-total-price-value')));
               return {method:t(field.selectedOptions[0]),options:field.options.length,header:t(document.querySelector('.header-cart-badge')),qty,product,before:p(dl.querySelector('dd[data-badart-overview=before]')),after:val('Zwischensumme nach Rabatten'),saving:p(dl.querySelector('dd[data-badart-overview=saving]')),total:val('Gesamtsumme'),shipping:val('Versandkosten'),promos,hint:!!document.querySelector('[data-badart-payment-choice=main] [data-badart-payment-hint]'),hintText:t(document.querySelector('[data-badart-payment-choice=main] [data-badart-payment-hint]')),count:document.querySelectorAll('[data-badart-payment-choice=main]').length};
               """)
-          def verify_main(label,bank):
+          def verify_main(label,bank,qty=(1,1)):
               stage(label)
-              wait('!!document.querySelector("[data-badart-payment-choice=main] select")')
+              wait('!!document.querySelector("[data-badart-payment-choice=main] select[id^=badart-payment-choice-]")')
               expected='Banküberweisung – 3 % Skonto' if bank else 'PayPal'
-              wait('document.querySelector("[data-badart-payment-choice=main] select").selectedOptions[0].textContent.trim()==='+json.dumps(expected))
+              wait('document.querySelector("[data-badart-payment-choice=main] select[id^=badart-payment-choice-]").selectedOptions[0].textContent.trim()==='+json.dumps(expected))
               wait('!!document.querySelector("dd[data-badart-overview=before]")')
               s=main_state()
               log(label,s)
-              check(label+' product count only',s['header']=='2' and s['qty']==[1,1])
-              check(label+' native payment choice visible',s['options']>=2 and s['count']==1 and visible('[data-badart-payment-choice=main] select'))
+              check(label+' product count only',s['header']==str(sum(qty)) and s['qty']==list(qty))
+              check(label+' native payment choice visible',s['options']>=2 and s['count']==1 and visible('[data-badart-payment-choice=main] select[id^=badart-payment-choice-]'))
               check(label+' monetary reconciliation',s['before']==sum(s['product']) and s['saving']==-sum(p[1] for p in s['promos']) and s['before']-s['saving']==s['after'] and s['after']+s['shipping']==s['total'])
               sk=[p[1] for p in s['promos'] if 'Skonto bei Vorkasse' in p[0]]
               check(label+' conditional skonto and hint', (len(sk)==1 and sk[0]<0 and not s['hint']) if bank else (not sk and s['hint'] and s['hintText']=='3 % bei Banküberweisung sparen'))
               return s
           def choose(kind,label):
               stage('choose '+kind+' '+label)
-              selector='[data-badart-payment-choice='+kind+'] select'
+              selector='[data-badart-payment-choice='+kind+'] select[id^=badart-payment-choice-]'
               wait('!!document.querySelector('+json.dumps(selector)+')&&!document.querySelector('+json.dumps(selector)+').disabled')
               check(kind+' selection visible before change',visible(selector))
               old=js('return performance.timeOrigin')
               js("""const f=document.querySelector(arguments[0]);const o=[...f.options].find(x=>x.textContent.trim()===arguments[1]&&!x.disabled);if(!o||f.disabled)throw Error('unavailable option');f.scrollIntoView({block:'center'});f.value=o.value;f.dispatchEvent(new Event('change',{bubbles:true}));""",selector,label)
-              wait("performance.timeOrigin!=="+str(old)+"&&location.pathname===\"/checkout/cart\"",58)
+              if kind=='main':
+                  wait("performance.timeOrigin!=="+str(old)+"&&location.pathname===\"/checkout/cart\"",58)
+              else:
+                  wait('!!document.querySelector(".cart-offcanvas.show ' + selector + '")&&!document.querySelector(".cart-offcanvas.show ' + selector + '").disabled&&document.querySelector(".cart-offcanvas.show ' + selector + '").selectedOptions[0].textContent.trim()==='+json.dumps(label),58)
+                  check('mini choice stays on cart, not checkout',urlsplit(d.current_url).path=="/checkout/cart")
           def mini_open():
               stage('open mini cart')
               wait('document.readyState==="complete"',55)
@@ -154,19 +158,42 @@ jobs:
               el=next(e for e in d.find_elements(By.CSS_SELECTOR,'a[data-cart-widget]') if e.is_displayed() and e.is_enabled())
               el.click()
               log('mini open click',js("""return {offcanvas:!!document.querySelector('.cart-offcanvas'),show:!!document.querySelector('.cart-offcanvas.show'),header:!!document.querySelector('a[data-cart-widget]')}"""))
-              wait('!!document.querySelector(".cart-offcanvas.show [data-badart-payment-choice=mini] select")&&!document.querySelector(".cart-offcanvas.show [data-badart-payment-choice=mini] select").disabled')
-          def verify_mini(label,bank,total):
-              wait('!!document.querySelector(".cart-offcanvas.show [data-badart-payment-choice=mini] select")&&!document.querySelector(".cart-offcanvas.show [data-badart-payment-choice=mini] select").disabled')
+              wait('!!document.querySelector(".cart-offcanvas.show [data-badart-payment-choice=mini] select[id^=badart-payment-choice-]")&&!document.querySelector(".cart-offcanvas.show [data-badart-payment-choice=mini] select[id^=badart-payment-choice-]").disabled')
+          def qty_click(kind,direction,qty):
+              stage(kind+' quantity '+direction)
+              root='.cart-offcanvas.show' if kind=='mini' else 'main'
+              btn='.js-btn-plus' if direction=='plus' else '.js-btn-minus'
+              js("""const root=document.querySelector(arguments[0]);const row=root?.querySelector('.line-item-product');const f=row?.querySelector('input[name=quantity]');const b=row?.querySelector(arguments[1]);if(!b||b.disabled||!b.getClientRects().length||!f?.form||!f.form.action.startsWith(location.origin+'/checkout/line-item/change-quantity/'))throw Error('quantity control');b.scrollIntoView({block:'center'});b.click();""",root,btn)
+              selector=root+' .line-item-product input[name=quantity]'
+              wait('[...document.querySelectorAll('+json.dumps(selector)+')].map(e=>Number(e.defaultValue)).join(",")==='+json.dumps(','.join(map(str,qty))),58)
+              if kind=='mini':
+                  wait('document.querySelector(".cart-offcanvas.show .offcanvas-title .badge")?.textContent.trim()==='+json.dumps(str(sum(qty))))
+              elif urlsplit(d.current_url).path=='/checkout/cart':
+                  wait('document.querySelector(".header-cart-badge")?.textContent.trim()==='+json.dumps(str(sum(qty))))
+          def verify_mini(label,bank,total=None,qty=(1,1)):
+              stage(label)
+              wait('!!document.querySelector(".cart-offcanvas.show [data-badart-payment-choice=mini] select[id^=badart-payment-choice-]")&&!document.querySelector(".cart-offcanvas.show [data-badart-payment-choice=mini] select[id^=badart-payment-choice-]").disabled')
               state=js(r"""
               const t=e=>e?e.textContent.trim():'';
-              const side=document.querySelector('.cart-offcanvas.show'),f=side.querySelector('[data-badart-payment-choice=mini] select');
-              const price=t(side.querySelector('.offcanvas-summary-list dd')).match(/([\d.]+),(\d{2})/);
-              return {selected:t(f.selectedOptions[0]),count:t(side.querySelector('.offcanvas-title .badge')),options:f.options.length,price:price?Number(price[1].replace(/\./g,'')+price[2]):null,hint:!!side.querySelector('[data-badart-payment-hint]'),hintText:t(side.querySelector('[data-badart-payment-hint]')),live:t(side.querySelector('.cart-live-update'))};
+              const p=e=>{const m=t(e).match(/^([−-]?)\s*([\d.]+),(\d{2})\s*€\s*\*?$/);return m?(m[1]?-1:1)*Number(m[2].replace(/\./g,'')+m[3]):null;};
+              const side=document.querySelector('.cart-offcanvas.show'),f=side.querySelector('[data-badart-payment-choice=mini] select[id^=badart-payment-choice-]');
+              const rows=[...side.querySelectorAll('.line-item-product')];
+              return {selected:t(f.selectedOptions[0]),count:t(side.querySelector('.offcanvas-title .badge')),options:f.options.length,price:p(side.querySelector('.offcanvas-summary-list dd')),qty:rows.map(e=>Number(e.querySelector('[name=quantity]')?.defaultValue)),products:rows.map(e=>p(e.querySelector('.line-item-total-price-value'))),promos:[...side.querySelectorAll('.line-item-promotion .line-item-total-price-value')].map(p),hint:!!side.querySelector('[data-badart-payment-hint]'),hintText:t(side.querySelector('[data-badart-payment-hint]')),live:t(side.querySelector('.cart-live-update'))};
               """)
               log(label,state)
-              check(label+' mini quantity and price',state['count']=='2' and state['price']==total and '2 Artikel' in state['live'])
-              check(label+' mini selection and hint',state['selected']==('Banküberweisung – 3 % Skonto' if bank else 'PayPal') and state['options']>=2 and state['hint']==(not bank) and (bank or state['hintText']=='3 % bei Banküberweisung sparen') and visible('.cart-offcanvas.show [data-badart-payment-choice=mini] select'))
-          def checkout_state(bank,expected):
+              check(label+' mini quantity and price',state['count']==str(sum(qty)) and state['qty']==list(qty) and (total is None or state['price']==total) and (str(sum(qty))+' Artikel') in state['live'])
+              check(label+' mini money reconciles',state['price']==sum(state['products'])+sum(state['promos']))
+              check(label+' mini selection and hint',state['selected']==('Banküberweisung – 3 % Skonto' if bank else 'PayPal') and state['options']>=2 and state['hint']==(not bank) and (bank or state['hintText']=='3 % bei Banküberweisung sparen') and visible('.cart-offcanvas.show [data-badart-payment-choice=mini] select[id^=badart-payment-choice-]'))
+              return state
+          def close_mini(qty,bank):
+              stage('close mini and verify main auto synchronization')
+              js("""const s=document.querySelector('.cart-offcanvas.show .js-offcanvas-close');if(!s)throw Error('close');s.click()""")
+              wait('!document.querySelector(".cart-offcanvas.show")')
+              wait('[...document.querySelectorAll("main .line-item-product input[name=quantity]")].map(e=>Number(e.defaultValue)).join(",")==='+json.dumps(','.join(map(str,qty))),58)
+              name='Banküberweisung – 3 % Skonto' if bank else 'PayPal'
+              wait('document.querySelector("[data-badart-payment-choice=main] select[id^=badart-payment-choice-]")?.selectedOptions[0]?.textContent.trim()==='+json.dumps(name),58)
+              wait('document.querySelector(".header-cart-badge")?.textContent.trim()==='+json.dumps(str(sum(qty))))
+          def checkout_state(bank,expected,qty=(1,1)):
               check('checkout requested path',urlsplit(d.current_url).path in ('/checkout/register','/checkout/confirm'))
               select='paymentMethod1a84296425214fd7be988e8faa7dc700' if bank else 'paymentMethoda17843f64de7419c8f2bf2f75777c489'
               wait('!!document.getElementById('+json.dumps(select)+')&&document.getElementById('+json.dumps(select)+').checked')
@@ -179,6 +206,7 @@ jobs:
               return {total:m?Number(m[1].replace(/\./g,'')+m[2]):null,mobileTotal:mm?Number(mm[1].replace(/\./g,'')+mm[2]):null,hint:!!document.querySelector('[data-badart-checkout-payment-hint]'),hintText:document.querySelector('[data-badart-checkout-payment-hint]')?.textContent.trim()||'',before:!!document.querySelector('dd[data-badart-overview=before]'),mobileBefore:!!document.querySelector('[data-badart-mobile-overview=before]'),method:[...document.querySelectorAll('.payment-methods input[type=radio]')].find(e=>e.checked)?.id};
               """)
               log('checkout',result)
+              check('checkout product quantities',js('return [...document.querySelectorAll("main .line-item-product input[name=quantity]")].map(e=>Number(e.defaultValue))')==list(qty))
               check('checkout server total and hint '+('bank' if bank else 'paypal'),result['total']==expected and result['hint']==(not bank) and (bank or result['hintText']=='3 % bei Banküberweisung sparen') and result['before'])
               if TARGET=='iphone': check('compact mobile checkout summary agrees',result['mobileTotal']==expected and result['mobileBefore'])
           def remove_all():
@@ -207,24 +235,40 @@ jobs:
               buy(COOL,'2421603',2)
               nav(CART)
               paypal=verify_main('initial PayPal',False)
+              qty_click('main','plus',(2,1))
+              paypal_plus=verify_main('main quantity increased',False,(2,1))
+              check('increased product line reflects two units',paypal_plus['product'][0]==2*paypal['product'][0] and paypal_plus['total']>paypal['total'])
+              qty_click('main','minus',(1,1))
+              check('main quantity decreased restores totals',verify_main('main quantity decreased',False)['total']==paypal['total'])
               choose('main','Banküberweisung – 3 % Skonto')
-              wait('document.querySelector("[data-badart-payment-choice=main] select")?.selectedOptions[0]?.textContent.trim()==="Banküberweisung – 3 % Skonto"')
-              bank=verify_main('main Vorkasse',True)
+              bank=verify_main('main bank transfer',True)
               check('bank total lower than PayPal by applied server skonto',paypal['total']-bank['total']==-next(p[1] for p in bank['promos'] if 'Skonto bei Vorkasse' in p[0]))
               mini_open()
               verify_mini('mini bank',True,bank['total'])
+              qty_click('mini','plus',(2,1))
+              mini_plus=verify_mini('mini quantity increased',True,None,(2,1))
+              check('mini increase changes line and subtotal',mini_plus['products'][0]==2*bank['product'][0] and mini_plus['price']>bank['total'])
+              close_mini((2,1),True)
+              check('main auto synchronized after mini increase',verify_main('main after mini increase',True,(2,1))['total']==mini_plus['price'])
+              mini_open()
+              qty_click('mini','minus',(1,1))
+              verify_mini('mini quantity decreased',True,bank['total'])
+              close_mini((1,1),True)
+              check('main auto synchronized after mini decrease',verify_main('main after mini decrease',True)['total']==bank['total'])
+              mini_open()
               choose('mini','PayPal')
-              wait('document.querySelector("[data-badart-payment-choice=main] select")?.selectedOptions[0]?.textContent.trim()==="PayPal"')
-              verify_main('mini switched PayPal',False)
-              stage('mini PayPal remains open after selection, no checkout redirect')
-              verify_mini('mini PayPal reopens',False,paypal['total'])
-              stage('close mini and enter guest checkout')
-              js("""const s=document.querySelector('.cart-offcanvas.show .js-offcanvas-close');if(!s)throw Error('close');s.click()""")
-              wait('!document.querySelector(".cart-offcanvas.show")')
+              verify_mini('mini PayPal remains open after selection',False,paypal['total'])
+              close_mini((1,1),False)
+              check('main synchronized after mini PayPal selection',verify_main('main after mini PayPal selection',False)['total']==paypal['total'])
+              stage('enter guest checkout')
               js("""const a=document.querySelector('main a.begin-checkout-btn[href="/checkout/confirm"]');if(!a)throw Error('checkout link');a.click()""")
               wait('location.pathname==="/checkout/register"||location.pathname==="/checkout/confirm"')
               wait('!!document.querySelector(".payment-methods input[type=radio]")')
               wait('!!document.querySelector("[data-badart-checkout-payment-hint]")')
+              checkout_state(False,paypal['total'])
+              qty_click('main','plus',(2,1))
+              checkout_state(False,paypal_plus['total'],(2,1))
+              qty_click('main','minus',(1,1))
               checkout_state(False,paypal['total'])
               if TARGET=='iphone':
                   js("""const s=document.querySelector('.tcinn-ac-mobile-summary-bar');if(s&&!s.parentElement.open)s.click()""")
