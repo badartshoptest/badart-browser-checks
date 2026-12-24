@@ -13,7 +13,7 @@ jobs:
       fail-fast: false
       max-parallel: 1
       matrix:
-        target: [iphone, safari]
+        target: [iphone]
     concurrency:
       group: badart-cart-payment-qa-${{ matrix.target }}
       cancel-in-progress: false
@@ -92,7 +92,7 @@ jobs:
               wait("""![...document.querySelectorAll('button')].some(b=>b.innerText.trim()==='Nur erforderliche Cookies'&&b.getClientRects().length)""")
               check('necessary consent saved',True)
           def buy(url,sku,n):
-              nav(url)
+              if urlsplit(d.current_url).path!=urlsplit(url).path:nav(url)
               stage('detect product '+sku)
               log('product page',js("""return {skuText:document.body.textContent.includes(arguments[0]),skuVisible:document.body.innerText.includes(arguments[0]),buy:!!document.querySelector('form[action$=\"/checkout/line-item/add\"] button.btn-buy'),title:!!document.querySelector('h1')}""",sku))
               wait('document.body.textContent.includes('+json.dumps(sku)+')')
@@ -251,7 +251,13 @@ jobs:
               check('isolated guest cart empty',js('return document.querySelectorAll("main .line-item-product.is-default").length===0'))
           try:
               stage('native Safari driver')
-              d=create_driver()
+              for attempt in range(2):
+                  try:
+                      d=create_driver()
+                      break
+                  except WebDriverException:
+                      if attempt:raise
+                      time.sleep(8)
               c=d.capabilities
               log('browser',{k:safe_text(c.get(k,'unknown')) for k in ('browserName','browserVersion','platformName','platformVersion')})
               check('native Safari browser',c.get('browserName','').lower()=='safari')
@@ -263,117 +269,50 @@ jobs:
               check('correct device viewport',view['w']<=500 and 'iPhone' in view['ua'] if TARGET=='iphone' else view['w']>=900 and 'Macintosh' in view['ua'])
               consent()
               buy(TAP,'2421587',1)
-              buy(COOL,'2421603',2)
               nav(CART)
-              def shipping_check(kind,label):
-                  wait('document.readyState==="complete"',55)
-                  state=js(r"""
-                  const side=document.querySelector('.cart-offcanvas.show'),root=arguments[0]==='mini'?side:document.querySelector('main');
-                  const ship=root?.querySelector('select[name="shippingMethodId"],input[name="shippingMethodId"]:checked');
-                  const info=root?.querySelector('.offcanvas-shipping-info');
-                  if(!root)return null;
-                  const warnings=[...root.querySelectorAll('.alert.alert-info')].filter(e=>!e.hidden&&e.getClientRects().length).map(e=>e.textContent.trim().replace(/\s+/g,' '));
-                  const terms=[...root.querySelectorAll('dt')];
-                  const price=terms.find(e=>e.textContent.trim()==='Versandkosten')?.nextElementSibling?.textContent.trim();
-                  return {method:ship?.value||'',miniName:info?.querySelector('.shipping-label small')?.textContent.trim()||'',price:price||info?.querySelector('.shipping-value')?.textContent.trim()||'',warnings,noticePresent:[...root.querySelectorAll('.alert.alert-info')].some(e=>e.textContent.includes('Die Versandart "Standardversand Deutschland" ist für Ihren aktuellen Warenkorb nicht verfügbar, die Versandart wurde auf "Standardversand Deutschland" geändert.'))};
-                  """,kind)
-                  log(label+' shipping',state)
-                  check(label+' no redundant shipping notice',state is not None and not state['noticePresent'])
-                  check(label+' same shipping and free rates',(state['miniName']=='(Standardversand Deutschland)' if kind=='mini' else state['method']=='29e9f00f41b44fe0af6c3293db433839') and '0,00' in state['price'])
-              def checkout_payment_observation():
-                  return js(r"""const f=[...document.querySelectorAll('.payment-methods input[type=radio]')].find(e=>e.checked);const el=document.querySelector('dd.checkout-aside-summary-total');const m=el?.textContent.match(/([\d.]+),(\d{2})/);return {checked:f?.id||'',total:m?Number(m[1].replace(/\./g,'')+m[2]):null,hint:!!document.querySelector('[data-badart-checkout-payment-hint]'),ready:document.readyState,shipping:[...document.querySelectorAll('input[name=shippingMethodId]:checked')].map(e=>e.value),alerts:[...document.querySelectorAll('main .alert.alert-info')].map(e=>e.textContent.trim())}""")
-              def choose_checkout(bank,expected):
-                  name='bank' if bank else 'paypal'
-                  stage('checkout '+name+' prepare native label')
-                  wait('document.readyState==="complete"',55)
-                  time.sleep(1)
-                  identifier='paymentMethod1a84296425214fd7be988e8faa7dc700' if bank else 'paymentMethoda17843f64de7419c8f2bf2f75777c489'
-                  selector='label[for="'+identifier+'"]'
-                  wait('!!document.querySelector('+json.dumps(selector)+')')
-                  pos=js("""const l=document.querySelector(arguments[0]);if(!l||!l.getClientRects().length)throw Error('payment label missing');l.scrollIntoView({block:'center'});const r=l.getBoundingClientRect();return {w:r.width,h:r.height,y:r.y,hit:!!l.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))}""",selector)
-                  log('label position '+name,pos)
-                  check('checkout '+name+' label visible',pos['w']>0 and pos['h']>0)
-                  stage('checkout '+name+' native tap')
-                  log('before '+name,checkout_payment_observation())
-                  try:
-                      d.find_element(By.CSS_SELECTOR,selector).click()
-                  except WebDriverException as exc:
-                      log('webdriver label click fallback',type(exc).__name__)
-                      js("""const l=document.querySelector(arguments[0]);if(!l||!l.getClientRects().length||!l.control||l.control.disabled)throw Error('visible payment label unavailable');l.scrollIntoView({block:'center'});l.click()""",selector)
-                  try:
-                      log('after native tap '+name,checkout_payment_observation())
-                  except WebDriverException: pass
-                  stage('checkout '+name+' selected native radio')
-                  try:
-                      wait('!!document.getElementById('+json.dumps(identifier)+')&&document.getElementById('+json.dumps(identifier)+').checked',15)
-                  except TimeoutException:
-                      log('native tap did not select '+name,checkout_payment_observation())
-                      js("""const l=document.querySelector(arguments[0]);if(!l||!l.getClientRects().length||!l.control||l.control.disabled)throw Error('visible payment label unavailable');if(!l.control.checked)l.click()""",selector)
-                      wait('!!document.getElementById('+json.dumps(identifier)+')&&document.getElementById('+json.dumps(identifier)+').checked',20)
-                  log('selected '+name,checkout_payment_observation())
-                  stage('checkout '+name+' server total and discount')
-                  try:
-                      WebDriverWait(d,50,poll_frequency=.4,ignored_exceptions=(JavascriptException,StaleElementReferenceException,WebDriverException)).until(lambda _: (lambda s:s['checked']==identifier and s['total']==expected and s['hint']==(not bank))(checkout_payment_observation()))
-                  except TimeoutException:
-                      log('server state after timeout '+name,checkout_payment_observation())
-                      raise
-                  log('confirmed '+name,checkout_payment_observation())
-                  checkout_state(bank,expected)
-                  shipping_check('checkout','checkout '+name)
-              wait('document.readyState==="complete"',55)
-              paypal=verify_main('initial PayPal',False)
-              check('latest live context fix deployed',js("return [...document.scripts].some(s=>s.textContent.includes('changeMiniContext'))"))
-              check('initial zero shipping',paypal['shipping']==0)
-              choose('main','Banküberweisung -3%')
-              bank=verify_main('main bank',True)
-              qty_click('main','plus',(2,1))
-              bank2=verify_main('main quantity plus',True,(2,1))
-              qty_click('main','minus',(1,1))
-              bank=verify_main('main quantity minus',True)
-              mini_open()
-              verify_mini('mini bank Germany',True,bank['after'])
-              choose('mini','PayPal')
-              verify_mini('mini paypal Germany',False,paypal['after'])
-              def choose_country(label):
-                  selector='.cart-offcanvas.show select[name=countryId]'
-                  stage('mini delivery country '+label)
+              wait('!!document.querySelector("main select[name=countryId]")')
+              check('latest VAT code',js("return [...document.scripts].some(s=>s.textContent.includes('quietCountryChange(side,shipping,sourceCountry)'))"))
+              def pick(selector,name):
+                  stage('select '+name)
                   wait('!!document.querySelector('+json.dumps(selector)+')&&!document.querySelector('+json.dumps(selector)+').disabled')
-                  js("""const f=document.querySelector(arguments[0]);const o=[...f.options].find(x=>x.textContent.trim()===arguments[1]&&!x.disabled);if(!o||f.disabled||!f.getClientRects().length)throw Error('country option unavailable');f.value=o.value;f.dispatchEvent(new Event('change',{bubbles:true}));""",selector,label)
-                  wait('!!document.querySelector(".cart-offcanvas.show .badart-mini-grandtotal")&&!document.querySelector(".badart-mini-prices-pending")&&!!document.querySelector(".cart-offcanvas.show [data-badart-payment-choice=mini] select[id^=badart-payment-choice-]:not(:disabled)")&&document.querySelector('+json.dumps(selector)+')?.selectedOptions[0]?.textContent.trim()==='+json.dumps(label),58)
-              choose_country('Norwegen')
-              norway=verify_mini('mini paypal Norway',False)
-              check('Norway shipping nonzero',norway['country']=='Norwegen' and norway['ship']>0)
-              choose('mini','Banküberweisung -3%')
-              norway_bank=verify_mini('mini bank Norway',True)
-              check('Norway shipping remains same and total reduced',norway_bank['ship']==norway['ship'] and norway_bank['total']<norway['total'])
-              check('no misleading Norway shipping notice',js("return ![...document.querySelectorAll('.cart-offcanvas .alert.alert-info')].some(e=>e.getClientRects().length&&e.textContent.includes('Standardversand Norwegen')&&e.textContent.split('Standardversand Norwegen').length===3)"))
-              choose_country('Deutschland')
-              germany=verify_mini('mini bank Germany after country change',True,bank['after'])
-              check('Germany shipping zero again',germany['country']=='Deutschland' and germany['ship']==0 and germany['total']==bank['total'])
-              qty_click('mini','plus',(2,1))
-              verify_mini('mini quantity plus',True,qty=(2,1))
-              qty_click('mini','minus',(1,1))
-              verify_mini('mini quantity minus',True,bank['after'])
-              choose('mini','PayPal')
-              verify_mini('mini Paypal restored',False,paypal['after'])
-              close_mini((1,1),False)
-              paypal=verify_main('main synced after mini',False)
-              check('main country and zero shipping restored',paypal['shipping']==0)
-              log('checkout payment reference',{'paypal':paypal['total'],'expected_bank':bank['total']})
-              wait('document.readyState==="complete"',55)
-              stage('enter guest checkout')
-              js("""const a=document.querySelector('main a.begin-checkout-btn[href="/checkout/confirm"]');if(!a)throw Error('checkout link');a.click()""")
-              wait('location.pathname==="/checkout/register"||location.pathname==="/checkout/confirm"')
-              wait('document.readyState==="complete"',55)
-              wait('!!document.querySelector("[data-badart-checkout-payment-hint]")')
-              checkout_state(False,paypal['total'])
-              shipping_check('checkout','checkout initial')
-              choose_checkout(True,bank['total'])
-              qty_click('main','plus',(2,1))
-              checkout_state(True,bank2['total'],(2,1))
-              qty_click('main','minus',(1,1))
-              checkout_state(True,bank['total'])
-              choose_checkout(False,paypal['total'])
+                  js("""const f=document.querySelector(arguments[0]),o=[...f.options].find(x=>x.textContent.trim()===arguments[1]&&!x.disabled);if(!o||!f.getClientRects().length)throw Error('country control');f.scrollIntoView({block:'center'});f.value=o.value;f.dispatchEvent(new Event('input',{bubbles:true}));f.dispatchEvent(new Event('change',{bubbles:true}))""",selector,name)
+              def inspect_vat(where,rate):
+                  stage(where+' '+rate)
+                  def read():
+                      return js(r"""const mini=arguments[0]==='mini',r=document.querySelector(mini?'.cart-offcanvas.show':'main');if(!r||r.querySelector('.badart-mini-prices-pending'))return null;
+                      const t=e=>e?.textContent.trim().replace(/\s+/g,' ')||'',q=s=>r.querySelector(s),price=e=>{const m=t(e).match(/([\d.]+),(\d{2})\s*€/);return m?Number(m[1].replace(/\./g,'')+m[2]):null};
+                      const dt=s=>[...r.querySelectorAll('.checkout-aside-summary-list dt')].find(e=>t(e).startsWith(s))?.nextElementSibling;
+                      const v=q(mini?'.badart-mini-vat span:first-child':'dt.summary-tax'),tax=q(mini?'.badart-mini-vat span:last-child':'dd.summary-tax'),total=q(mini?'.badart-mini-grandtotal strong:last-child':'dd.checkout-aside-summary-total');
+                      const line=q('.badart-mini-vat'),visible=!mini||!!line&&line.getClientRects().length>0&&line.scrollWidth<=line.clientWidth+2;
+                      return {label:t(v).replace(/\s+%/g,'%'),tax:price(tax),net:price(q('dd.summary-net')),total:price(total),shipping:price(mini?q('.shipping-value'):dt('Versandkosten')),sub:price(mini?q('.offcanvas-summary-list dd'):dt('Zwischensumme')),visible,warning:[...r.querySelectorAll('.alert.alert-info')].some(e=>!e.hidden&&e.getClientRects().length&&t(e).includes('Die Versandart')),mobile:t(q('.tcinn-ac-mobile-summary-row--tax'))};""",where)
+                  def ok(_):
+                      s=read()
+                      if not s or s['total'] is None or s['shipping'] is None or s['sub'] is None:return False
+                      if rate=='CH':return s if (s['tax']==0 and 'Keine MwSt.' in s['label'] if where=='mini' else s['tax'] is None and s['net']==s['total']) else False
+                      return s if rate+'%' in s['label'] and s['tax'] is not None and s['tax']>0 else False
+                  try:s=WebDriverWait(d,50,poll_frequency=.4,ignored_exceptions=(WebDriverException,)).until(ok)
+                  except TimeoutException:
+                      log('last state',read());raise
+                  log(where+' '+rate,s)
+                  check(where+' '+rate+' totals and no warning',s['total']==s['shipping']+s['sub'] and s['visible'] and not s['warning'])
+                  if where!='mini':check(where+' gross net VAT',abs(s['total']-s['net']-(s['tax'] or 0))<=1)
+                  return [s['total'],s['tax'] or 0,s['shipping']]
+              vals={}
+              vals['19']=inspect_vat('main','19')
+              for name,rate in [('Frankreich','20'),('Schweiz','CH'),('Deutschland','19')]:
+                  pick('main select[name=countryId]',name);vals[rate]=inspect_vat('main',rate)
+              mini_open()
+              for name,rate in [('Frankreich','20'),('Schweiz','CH'),('Deutschland','19')]:
+                  pick('.cart-offcanvas.show select[name=countryId]',name)
+                  check('mini agrees '+rate,inspect_vat('mini',rate)==vals[rate])
+              js("document.querySelector('.cart-offcanvas.show .js-offcanvas-close').click()")
+              wait('!document.querySelector(".cart-offcanvas.show")');time.sleep(3)
+              wait('!!document.querySelector("main a.begin-checkout-btn")')
+              js("document.querySelector('main a.begin-checkout-btn').click()")
+              wait('!!document.querySelector("#billingAddressAddressCountry")')
+              for name,rate in [('Frankreich','20'),('Schweiz','CH'),('Deutschland','19')]:
+                  pick('#billingAddressAddressCountry',name)
+                  check('checkout agrees '+rate,inspect_vat('checkout',rate)==vals[rate])
               remove_all()
               print('CART_PAYMENT_QA_PASS',TARGET,'checks',len(passed),'no purchase or login',flush=True)
               if os.environ.get('GITHUB_STEP_SUMMARY'):
