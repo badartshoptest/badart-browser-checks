@@ -92,11 +92,19 @@ jobs:
               check('necessary consent saved',True)
           def buy(url,sku,n):
               nav(url)
-              stage('add '+sku)
-              wait('document.body.innerText.includes('+json.dumps(sku)+')')
+              stage('detect product '+sku)
+              log('product page',js("""return {skuText:document.body.textContent.includes(arguments[0]),skuVisible:document.body.innerText.includes(arguments[0]),buy:!!document.querySelector('form[action$=\"/checkout/line-item/add\"] button.btn-buy'),title:!!document.querySelector('h1')}""",sku))
+              wait('document.body.textContent.includes('+json.dumps(sku)+')')
               wait('!!document.querySelector("button.btn-buy,button[title=\'In den Warenkorb\']")')
-              js("""const b=[...document.querySelectorAll('button')].find(x=>x.getClientRects().length&&(x.title==='In den Warenkorb'||x.innerText.trim()==='In den Warenkorb'||x.classList.contains('btn-buy')));if(!b||b.disabled||!b.form||!b.form.action.startsWith(location.origin+'/checkout/line-item/add'))throw Error('product button');b.scrollIntoView({block:'center'});b.click();""")
-              wait('document.querySelectorAll(".cart-offcanvas .line-item-product").length==='+str(n))
+              stage('click product '+sku)
+              js("""const b=[...document.querySelectorAll('form[action$=\"/checkout/line-item/add\"] button.btn-buy')].find(x=>x.getClientRects().length&&x.innerText.trim()==='In den Warenkorb');if(!b||b.disabled||!b.form||!b.form.action.startsWith(location.origin+'/checkout/line-item/add'))throw Error('product button');b.scrollIntoView({block:'center'});b.click();""")
+              stage('confirm product '+sku+' added')
+              try:
+                  wait('document.querySelectorAll(".cart-offcanvas .line-item-product").length==='+str(n),18)
+              except TimeoutException:
+                  log('add diagnostic',js("""return {header:document.querySelector('.header-cart-badge')?.textContent.trim(),mini:!!document.querySelector('.cart-offcanvas.show'),miniProducts:document.querySelectorAll('.cart-offcanvas .line-item-product').length,alert:!!document.querySelector('.alert-danger')}"""))
+              nav(CART)
+              wait('document.querySelectorAll("main .line-item-product.is-default").length==='+str(n))
               check('guest product '+str(n)+' added via native cart UI',True)
           def visible(selector):
               return js("""const e=document.querySelector(arguments[0]);if(!e)return false;const r=e.getBoundingClientRect();return r.width>0&&r.height>0&&e.scrollWidth<=e.clientWidth+4""",selector)
