@@ -185,6 +185,70 @@ jobs:
               except Exception as exc:
                   return {"diagnostic_unavailable":safe_text(type(exc).__name__)}
 
+          def iphone_purchase_button_unobstructed(driver):
+              # Scroll is not an instantaneous operation on iOS Safari.
+              # Wait for stable browser geometry, then require exactly the same
+              # center-point hit test as before. No click, CSS change or retry.
+              started=driver.execute_script("""
+                const b=document.querySelector('.btn-buy');
+                if(!b)return false;
+                b.scrollIntoView({block:'center',inline:'nearest'});
+                return true;
+              """)
+              diag={"scroll_started":bool(started),"states":[],"stable":False}
+              report["purchase_button_diagnostic"]=diag
+              if not started:return False
+              probe="""
+                const b=document.querySelector('.btn-buy');if(!b)return {missing:true};
+                const r=b.getBoundingClientRect(),v=window.visualViewport;
+                const x=r.left+r.width/2,y=r.top+r.height/2;
+                const e=document.elementFromPoint(x,y);
+                const round=n=>Math.round(n*10)/10;
+                const rect=o=>[o.left,o.top,o.width,o.height].map(round);
+                const viewport=v?[v.offsetLeft,v.offsetTop,v.width,v.height].map(round):[0,0,innerWidth,innerHeight];
+                const inViewport=x>=viewport[0]&&x<viewport[0]+viewport[2]&&y>=viewport[1]&&y<viewport[1]+viewport[3]
+                  &&x>=0&&x<innerWidth&&y>=0&&y<innerHeight;
+                const cat=!e?'none':e===b||b.contains(e)?'purchase_button':
+                  e.closest('.cookie-permission-container,.cookie-configuration,.cookie-configuration-modal')?'cookie':
+                  e.closest('.offcanvas,.modal,[role="dialog"]')?'dialog':
+                  e.closest('header,.header-main,.nav-main')?'header':
+                  e.closest('footer,.footer-main')?'footer':
+                  e.closest('[aria-label="Kontakt öffnen"]')?'contact':
+                  e.closest('.product-detail-buy')?'product_buy_area':'other';
+                const tag=e?e.tagName.toLowerCase():'none';
+                const st=e?getComputedStyle(e):null;
+                return {rect:rect(r),center:[round(x),round(y)],viewport,layout:[innerWidth,innerHeight],
+                  scroll:[round(scrollX),round(scrollY)],in_viewport:inViewport,
+                  enabled:!b.disabled,hit:!!e&&(e===b||b.contains(e)),
+                  top_category:cat,top_tag:['button','a','div','span','img','svg','path','main','header','footer','body','html','input','label'].includes(tag)?tag:'other',
+                  top_rect:e?rect(e.getBoundingClientRect()):null,
+                  top_position:st&&['static','relative','absolute','fixed','sticky'].includes(st.position)?st.position:null,
+                  top_z_index:st&&Number.isFinite(Number(st.zIndex))?Number(st.zIndex):null};
+              """
+              start=time.monotonic()
+              previous=None
+              stable_since=None
+              while time.monotonic()-start<8:
+                  state=driver.execute_script(probe)
+                  if state.get("missing"):
+                      diag["status"]="missing";return False
+                  # A single transient hit is not enough; require settled
+                  # scroll, viewport, geometry and the actual hit target.
+                  key=json.dumps(state,sort_keys=True)
+                  now=time.monotonic()
+                  if key!=previous:
+                      diag["states"].append(dict(state,elapsed_ms=round((now-start)*1000)))
+                      previous=key
+                      stable_since=now
+                  if now-start>=1 and now-stable_since>=0.75:
+                      diag["stable"]=True
+                      diag["final"]=state
+                      diag["status"]="clear" if state["hit"] and state["in_viewport"] and state["enabled"] else "blocked"
+                      return diag["status"]=="clear"
+                  time.sleep(0.25)
+              diag["status"]="geometry_not_stable"
+              return False
+
           def verify_layout(driver):
               # All results are fixed boolean labels/numeric geometry; no HTML/field values.
               r=driver.execute_script("""
@@ -219,13 +283,17 @@ jobs:
               checks["native_device_view"]=(r["iphone"] and r["width"]<=500) if TARGET=="iphone" else (r["mac"] and r["width"]>=900)
               checks["variant_options"]=r["selects"]==[7,3,2]
               checks["accessory_image_size"]=r["accessoryImage"]==(180 if TARGET=="iphone" else 210)
-              checks["purchase_button_unobstructed"]=driver.execute_script("""
-                const b=document.querySelector('.btn-buy');if(!b)return false;
-                b.scrollIntoView({block:'center',inline:'nearest'});
-                const r=b.getBoundingClientRect(),e=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);
-                return !!e&&(e===b||b.contains(e));
-              """)
+              if TARGET=="iphone":
+                  checks["purchase_button_unobstructed"]=iphone_purchase_button_unobstructed(driver)
+              else:
+                  checks["purchase_button_unobstructed"]=driver.execute_script("""
+                    const b=document.querySelector('.btn-buy');if(!b)return false;
+                    b.scrollIntoView({block:'center',inline:'nearest'});
+                    const r=b.getBoundingClientRect(),e=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);
+                    return !!e&&(e===b||b.contains(e));
+                  """)
               report["checks"]=checks
+              require(len(checks)==17,"Unexpected number of function checks")
               report["findings"].extend([k+" failed" for k,v in checks.items() if not v])
 
           def native_iphone():
@@ -355,7 +423,7 @@ jobs:
                       require(same_page(driver.current_url),"Unexpected consent destination")
                       phase="public product navigation"
                   report["necessary_cookie_clicks"]=clicked
-                  require(clicked>=1 and all(g==[7,1,0,1] for g in report.get("necessary_cookie_groups",[])),"Missing necessary-only cookie evidence")
+                  require(clicked>=1 and report.get("necessary_cookie_groups") and all(g==[7,1,0,1] for g in report["necessary_cookie_groups"]),"Missing necessary-only cookie evidence")
                   phase="layout"
                   verify_layout(driver)
                   phase="timing"
@@ -377,6 +445,18 @@ jobs:
                       try: driver.quit()
                       except Exception:
                           report["status"]="BLOCKED";report["findings"].append("Driver cleanup failure")
+                  # Print the entire acceptance gate first; long diagnostic
+                  # output must not obscure cookie evidence or verdict.
+                  keys=("target","status","findings","environment","requested_simulator","samples_ms",
+                        "median_ms","threshold_ms","necessary_cookie_groups","necessary_cookie_clicks",
+                        "consent_followups","geometry","checks")
+                  summary={key:report[key] for key in keys if key in report}
+                  diag=report.get("purchase_button_diagnostic")
+                  if diag:
+                      summary["purchase_button_diagnostic"]={k:v for k,v in diag.items() if k!="states"}
+                      summary["purchase_button_diagnostic"]["observed_states"]=len(diag["states"])
+                      if diag["states"]:summary["purchase_button_diagnostic"]["last_state"]=diag["states"][-1]
+                  print("PDP_ACCEPTANCE "+json.dumps(summary,ensure_ascii=True,separators=(",",":")),flush=True)
                   text=json.dumps(report,indent=2,ensure_ascii=True)
                   print(text,flush=True)
                   if os.environ.get("GITHUB_STEP_SUMMARY"):
