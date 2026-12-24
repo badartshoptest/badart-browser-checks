@@ -163,7 +163,17 @@ jobs:
               stage(kind+' quantity '+direction)
               root='.cart-offcanvas.show' if kind=='mini' else 'main'
               btn='.js-btn-plus' if direction=='plus' else '.js-btn-minus'
-              js("""const root=document.querySelector(arguments[0]);const row=root?.querySelector('.line-item-product');const f=row?.querySelector('input[name=quantity]');const b=row?.querySelector(arguments[1]);if(!b||b.disabled||!b.getClientRects().length||!f?.form||!f.form.action.startsWith(location.origin+'/checkout/line-item/change-quantity/'))throw Error('quantity control');b.scrollIntoView({block:'center'});b.click();""",root,btn)
+              mobile_checkout=kind=='main' and TARGET=='iphone' and urlsplit(d.current_url).path in ('/checkout/register','/checkout/confirm')
+              if mobile_checkout:
+                  js("""const details=document.querySelector('.tcinn-ac-mobile-summary');if(!details)throw Error('mobile checkout summary missing');if(!details.open)details.querySelector('summary').click();""")
+                  wait('document.querySelector(".tcinn-ac-mobile-summary")?.open')
+                  label='Anzahl erhöhen:' if direction=='plus' else 'Anzahl verringern:'
+                  selector='.tcinn-ac-mobile-summary-item .tcinn-ac-mobile-summary-qty-btn[aria-label^="'+label+'"]'
+                  js("""const b=document.querySelector(arguments[0]);if(!b||b.disabled||!b.getClientRects().length||!b.form||!b.form.action.startsWith(location.origin+'/checkout/line-item/change-quantity/')||Number(b.form.querySelector('[name=quantity]')?.value)!==arguments[1])throw Error('visible mobile quantity form');b.scrollIntoView({block:'center'});return true;""",selector,qty[0])
+                  el=next(e for e in d.find_elements(By.CSS_SELECTOR,selector) if e.is_displayed() and e.is_enabled())
+                  el.click()
+              else:
+                  js("""const root=document.querySelector(arguments[0]);const row=root?.querySelector('.line-item-product');const f=row?.querySelector('input[name=quantity]');const b=row?.querySelector(arguments[1]);if(!b||b.disabled||!b.getClientRects().length||!f?.form||!f.form.action.startsWith(location.origin+'/checkout/line-item/change-quantity/'))throw Error('quantity control');b.scrollIntoView({block:'center'});b.click();""",root,btn)
               selector=root+' .line-item-product input[name=quantity]'
               wait('[...document.querySelectorAll('+json.dumps(selector)+')].map(e=>Number(e.defaultValue)).join(",")==='+json.dumps(','.join(map(str,qty))),58)
               if kind=='mini':
@@ -193,6 +203,15 @@ jobs:
               name='Banküberweisung – 3 % Skonto' if bank else 'PayPal'
               wait('document.querySelector("[data-badart-payment-choice=main] select[id^=badart-payment-choice-]")?.selectedOptions[0]?.textContent.trim()==='+json.dumps(name),58)
               wait('document.querySelector(".header-cart-badge")?.textContent.trim()==='+json.dumps(str(sum(qty))))
+          def fast_mini_close(direction,qty,bank):
+              mini_open()
+              stage('rapid mini '+direction+' and immediate close')
+              btn='.js-btn-plus' if direction=='plus' else '.js-btn-minus'
+              js("""const side=document.querySelector('.cart-offcanvas.show');const row=side?.querySelector('.line-item-product');const b=row?.querySelector(arguments[0]);const close=side?.querySelector('.js-offcanvas-close');if(!b||!close||b.disabled||!b.getClientRects().length)throw Error('rapid mini quantity controls');b.click();close.click();""",btn)
+              wait('!document.querySelector(".cart-offcanvas.show")')
+              wait('[...document.querySelectorAll("main .line-item-product input[name=quantity]")].map(e=>Number(e.defaultValue)).join(",")==='+json.dumps(','.join(map(str,qty))),58)
+              wait('document.querySelector(".header-cart-badge")?.textContent.trim()==='+json.dumps(str(sum(qty))))
+              return verify_main('main after rapid mini '+direction,bank,qty)
           def checkout_state(bank,expected,qty=(1,1)):
               check('checkout requested path',urlsplit(d.current_url).path in ('/checkout/register','/checkout/confirm'))
               select='paymentMethod1a84296425214fd7be988e8faa7dc700' if bank else 'paymentMethoda17843f64de7419c8f2bf2f75777c489'
@@ -207,6 +226,8 @@ jobs:
               """)
               log('checkout',result)
               check('checkout product quantities',js('return [...document.querySelectorAll("main .line-item-product input[name=quantity]")].map(e=>Number(e.defaultValue))')==list(qty))
+              if TARGET=='iphone':
+                  check('mobile checkout displayed quantities',js('return [...document.querySelectorAll(".tcinn-ac-mobile-summary-qty-value")].map(e=>Number(e.textContent.trim()))')==list(qty))
               check('checkout server total and hint '+('bank' if bank else 'paypal'),result['total']==expected and result['hint']==(not bank) and (bank or result['hintText']=='3 % bei Banküberweisung sparen') and result['before'])
               if TARGET=='iphone': check('compact mobile checkout summary agrees',result['mobileTotal']==expected and result['mobileBefore'])
           def remove_all():
@@ -255,6 +276,8 @@ jobs:
               verify_mini('mini quantity decreased',True,bank['total'])
               close_mini((1,1),True)
               check('main auto synchronized after mini decrease',verify_main('main after mini decrease',True)['total']==bank['total'])
+              check('rapid mini increase reconciles',fast_mini_close('plus',(2,1),True)['total']==mini_plus['price'])
+              check('rapid mini decrease restores total',fast_mini_close('minus',(1,1),True)['total']==bank['total'])
               mini_open()
               choose('mini','PayPal')
               verify_mini('mini PayPal remains open after selection',False,paypal['total'])
@@ -288,6 +311,7 @@ jobs:
                   with open(os.environ['GITHUB_STEP_SUMMARY'],'a',encoding='utf-8') as f:f.write('## '+TARGET+' PASS\n'+'\n'.join('- PASS: '+x for x in passed)+'\nGuest checkout only; no order.\n')
           except Exception as exc:
               print('CART_PAYMENT_QA_INCOMPLETE',TARGET,phase,type(exc).__name__,'passed',len(passed),flush=True)
+              print('diagnostic',safe_text(str(exc))[:300],flush=True)
               if d:
                   try:log('state',js("""return {cart:location.pathname==='/checkout/cart',checkout:location.pathname.startsWith('/checkout/'),ready:document.readyState,main:!!document.querySelector('[data-badart-payment-choice=main]'),mini:!!document.querySelector('[data-badart-payment-choice=mini]'),width:innerWidth,products:document.querySelectorAll('main .line-item-product').length}"""))
                   except Exception:pass
