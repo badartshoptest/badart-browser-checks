@@ -1,0 +1,238 @@
+name: BADART Cart payments - native Safari
+on:
+  push:
+    branches: ['qa/cart-payments-safari-2026-12-24']
+    paths: ['.github/workflows/cart-payments-safari.yml']
+permissions:
+  contents: read
+jobs:
+  safari:
+    if: github.repository == 'badartshoptest/badart-browser-checks' && github.event.repository.private == false && github.ref == 'refs/heads/qa/cart-payments-safari-2026-12-24'
+    name: Cart checkout ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        target: [safari, iphone]
+    concurrency:
+      group: badart-cart-payment-qa-${{ matrix.target }}
+      cancel-in-progress: false
+    runs-on: macos-15-intel
+    timeout-minutes: 22
+    env:
+      TARGET: ${{ matrix.target }}
+      CONSENT: necessary
+      IOS_BACKEND: native
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.13'
+      - run: python -m pip install --disable-pip-version-check -r requirements.txt
+      - run: sudo /usr/bin/safaridriver --enable
+      - name: Native iPhone Simulator
+        if: matrix.target == 'iphone'
+        run: python mobile_setup.py
+      - name: Live guest cart, mini cart, payment and checkout
+        run: |
+          python -u - <<'PY'
+          import json, os, time
+          from urllib.parse import urlsplit
+          from selenium.webdriver.support.ui import WebDriverWait
+          from selenium.common.exceptions import JavascriptException, StaleElementReferenceException, TimeoutException, WebDriverException
+          from check_shop import BASE,TARGET,create_driver,require,safe_text
+          CART=BASE+'/checkout/cart'
+          TAP=BASE+'/gessi-vita-gessi-multifunktionsspender-mit-digitalem-wahlschalter-und-semi-pro-einhebelmischer-mit-schwenkbarem-auslauf-zu-kombinieren-mit-kuehleinheit-60802-und-oder-heisswassereinheit-60806-kupfer-gebuerstet-pvd-60722708'
+          COOL=BASE+'/gessi-vita-gessi-kuehleinheit-mit-aktivkohlefilter-kuehler-und-co2-karbonisierer-funktionen-kaltes-stilles-wasser-kaltes-sprudelwasser-mit-3-karbonisierungsstufen-und-stilles-wasser-bei-raumtemperatur-chrom-60802031'
+          d=None
+          phase='startup'
+          passed=[]
+          def stage(name):
+              global phase
+              phase=name
+              print('STEP',name,flush=True)
+          def log(label,obj):
+              print(label,json.dumps(obj,ensure_ascii=True),flush=True)
+          def check(name,condition):
+              require(condition,name)
+              passed.append(name)
+              print('PASS',name,flush=True)
+          def js(code,*args):
+              return d.execute_script(code,*args)
+          def wait(expr,seconds=40):
+              return WebDriverWait(d,seconds,poll_frequency=.25,ignored_exceptions=(JavascriptException,StaleElementReferenceException,WebDriverException)).until(lambda _:js('return ('+expr+')'))
+          def nav(url):
+              require(url in (CART,TAP,COOL),'navigation scope')
+              stage('navigate '+urlsplit(url).path.split('/')[-1][:18])
+              old=js('return performance.timeOrigin')
+              js('const u=arguments[0];setTimeout(()=>{if(location.href===u)location.reload();else location.assign(u);},80);return true',url)
+              start=time.monotonic()
+              while time.monotonic()-start<58:
+                  try:
+                      s=js('return {url:location.origin+location.pathname,origin:performance.timeOrigin,state:document.readyState,main:!!document.querySelector("main"),title:document.title}')
+                      if s['url']==url and s['origin']!=old and s['state'] in ('interactive','complete') and s['main']:
+                          require('403' not in s['title'],'access denied')
+                          return
+                  except WebDriverException: pass
+                  time.sleep(.25)
+              raise TimeoutException('navigation incomplete')
+          def consent():
+              stage('only necessary cookies')
+              wait("""[...document.querySelectorAll('button')].some(b=>b.innerText.trim()==='Datenschutzeinstellungen'&&b.getClientRects().length)""")
+              js("""[...document.querySelectorAll('button')].find(b=>b.innerText.trim()==='Datenschutzeinstellungen'&&b.getClientRects().length).click()""")
+              wait("""document.querySelectorAll('input[aria-label^="cookie-group-switch-"]').length>=7""")
+              result=js("""const g=[...document.querySelectorAll('input[aria-label^="cookie-group-switch-"]')];return {groups:g.length,required:g.filter(b=>b.checked&&b.disabled&&b.getAttribute('aria-label')==='cookie-group-switch-funktionale').length,optional:g.filter(b=>b.checked&&!b.disabled).length,checked:g.filter(b=>b.checked).length}""")
+              log('consent',result)
+              check('only required group checked before save',result['required']==1 and result['optional']==0 and result['checked']==1)
+              js("""const a=[...document.querySelectorAll('button')].filter(b=>b.innerText.trim()==='Nur erforderliche Cookies'&&b.getClientRects().length);if(a.length!==1)throw Error('consent');a[0].click()""")
+              wait("""![...document.querySelectorAll('button')].some(b=>b.innerText.trim()==='Nur erforderliche Cookies'&&b.getClientRects().length)""")
+              check('necessary consent saved',True)
+          def buy(url,sku,n):
+              nav(url)
+              stage('add '+sku)
+              wait('document.body.innerText.includes('+json.dumps(sku)+')')
+              wait('!!document.querySelector("button.btn-buy,button[title=\'In den Warenkorb\']")')
+              js("""const b=[...document.querySelectorAll('button')].find(x=>x.getClientRects().length&&(x.title==='In den Warenkorb'||x.innerText.trim()==='In den Warenkorb'||x.classList.contains('btn-buy')));if(!b||b.disabled||!b.form||!b.form.action.startsWith(location.origin+'/checkout/line-item/add'))throw Error('product button');b.scrollIntoView({block:'center'});b.click();""")
+              wait('document.querySelectorAll(".cart-offcanvas .line-item-product").length==='+str(n))
+              check('guest product '+str(n)+' added via native cart UI',True)
+          def visible(selector):
+              return js("""const e=document.querySelector(arguments[0]);if(!e)return false;const r=e.getBoundingClientRect();return r.width>0&&r.height>0&&e.scrollWidth<=e.clientWidth+4""",selector)
+          def main_state():
+              return js(r"""
+              const t=e=>e?e.textContent.trim():'';
+              const p=e=>{const m=t(e).match(/^([−-]?)\s*([\d.]+),(\d{2})\s*€\s*\*?$/);return m?(m[1]?-1:1)*Number(m[2].replace(/\./g,'')+m[3]):null;};
+              const dl=document.querySelector('main .checkout-aside-summary-list');
+              const field=document.querySelector('[data-badart-payment-choice=main] select');
+              if(!dl||!field)return null;
+              const terms=[...dl.querySelectorAll('dt')];
+              const val=label=>p(terms.find(e=>t(e)===label)?.nextElementSibling);
+              const promos=[...dl.querySelectorAll('dt.tcinn-ac-summary-discount')].map(e=>[t(e),p(e.nextElementSibling)]);
+              const rows=[...document.querySelectorAll('main .line-item-product.is-default')];
+              const qty=rows.map(e=>Number(e.querySelector('[name=quantity]')?.value));
+              const product=rows.map(e=>p(e.querySelector('.line-item-total-price-value')));
+              return {method:t(field.selectedOptions[0]),options:field.options.length,header:t(document.querySelector('.header-cart-badge')),qty,product,before:p(dl.querySelector('dd[data-badart-overview=before]')),after:val('Zwischensumme nach Rabatten'),saving:p(dl.querySelector('dd[data-badart-overview=saving]')),total:val('Gesamtsumme'),shipping:val('Versandkosten'),promos,hint:!!document.querySelector('[data-badart-payment-choice=main] [data-badart-payment-hint]'),count:document.querySelectorAll('[data-badart-payment-choice=main]').length};
+              """)
+          def verify_main(label,bank):
+              stage(label)
+              wait('!!document.querySelector("[data-badart-payment-choice=main] select")')
+              expected='Banküberweisung - 3% Skonto' if bank else 'PayPal'
+              wait('document.querySelector("[data-badart-payment-choice=main] select").selectedOptions[0].textContent.trim()==='+json.dumps(expected))
+              wait('!!document.querySelector("dd[data-badart-overview=before]")')
+              s=main_state()
+              log(label,s)
+              check(label+' product count only',s['header']=='2' and s['qty']==[1,1])
+              check(label+' native payment choice visible',s['options']>=2 and s['count']==1 and visible('[data-badart-payment-choice=main] select'))
+              check(label+' monetary reconciliation',s['before']==sum(s['product']) and s['saving']==-sum(p[1] for p in s['promos']) and s['before']-s['saving']==s['after'] and s['after']+s['shipping']==s['total'])
+              sk=[p[1] for p in s['promos'] if 'Skonto bei Vorkasse' in p[0]]
+              check(label+' conditional skonto and hint', (len(sk)==1 and sk[0]<0 and not s['hint']) if bank else (not sk and s['hint']))
+              return s
+          def choose(kind,label):
+              stage('choose '+kind+' '+label)
+              selector='[data-badart-payment-choice='+kind+'] select'
+              wait('!!document.querySelector('+json.dumps(selector)+')&&!document.querySelector('+json.dumps(selector)+').disabled')
+              check(kind+' selection visible before change',visible(selector))
+              old=js('return performance.timeOrigin')
+              js("""const f=document.querySelector(arguments[0]);const o=[...f.options].find(x=>x.textContent.trim()===arguments[1]&&!x.disabled);if(!o||f.disabled)throw Error('unavailable option');f.scrollIntoView({block:'center'});f.value=o.value;f.dispatchEvent(new Event('change',{bubbles:true}));""",selector,label)
+              wait("performance.timeOrigin!=="+str(old)+"&&location.pathname===\"/checkout/cart\"",58)
+          def mini_open():
+              stage('open mini cart')
+              js("""const a=document.querySelector('a[data-cart-widget]');if(!a||!a.getClientRects().length)throw Error('cart link');a.scrollIntoView({block:'center'});a.click();""")
+              wait('!!document.querySelector(".cart-offcanvas.show [data-badart-payment-choice=mini] select")&&!document.querySelector(".cart-offcanvas.show [data-badart-payment-choice=mini] select").disabled')
+          def verify_mini(label,bank,total):
+              wait('!!document.querySelector(".cart-offcanvas.show [data-badart-payment-choice=mini] select")&&!document.querySelector(".cart-offcanvas.show [data-badart-payment-choice=mini] select").disabled')
+              state=js(r"""
+              const t=e=>e?e.textContent.trim():'';
+              const side=document.querySelector('.cart-offcanvas.show'),f=side.querySelector('[data-badart-payment-choice=mini] select');
+              const price=t(side.querySelector('.offcanvas-summary-list dd')).match(/([\d.]+),(\d{2})/);
+              return {selected:t(f.selectedOptions[0]),count:t(side.querySelector('.offcanvas-title .badge')),options:f.options.length,price:price?Number(price[1].replace(/\./g,'')+price[2]):null,hint:!!side.querySelector('[data-badart-payment-hint]'),live:t(side.querySelector('.cart-live-update'))};
+              """)
+              log(label,state)
+              check(label+' mini quantity and price',state['count']=='2' and state['price']==total and '2 Artikel' in state['live'])
+              check(label+' mini selection and hint',state['selected']==('Banküberweisung - 3% Skonto' if bank else 'PayPal') and state['options']>=2 and state['hint']==(not bank) and visible('.cart-offcanvas.show [data-badart-payment-choice=mini] select'))
+          def checkout_state(bank,expected):
+              check('checkout requested path',urlsplit(d.current_url).path in ('/checkout/register','/checkout/confirm'))
+              select='paymentMethod1a84296425214fd7be988e8faa7dc700' if bank else 'paymentMethoda17843f64de7419c8f2bf2f75777c489'
+              wait('!!document.getElementById('+json.dumps(select)+')&&document.getElementById('+json.dumps(select)+').checked')
+              wait('!!document.querySelector("dd[data-badart-overview=before]")')
+              result=js(r"""
+              const el=document.querySelector('dd.checkout-aside-summary-total');
+              const m=el?.textContent.match(/([\d.]+),(\d{2})/);
+              const raw=document.querySelector('.tcinn-ac-mobile-summary-grandtotal span:last-child')?.textContent||'';
+              const mm=raw.match(/([\d.]+),(\d{2})/);
+              return {total:m?Number(m[1].replace(/\./g,'')+m[2]):null,mobileTotal:mm?Number(mm[1].replace(/\./g,'')+mm[2]):null,hint:!!document.querySelector('[data-badart-checkout-payment-hint]'),before:!!document.querySelector('dd[data-badart-overview=before]'),mobileBefore:!!document.querySelector('[data-badart-mobile-overview=before]'),method:[...document.querySelectorAll('.payment-methods input[type=radio]')].find(e=>e.checked)?.id};
+              """)
+              log('checkout',result)
+              check('checkout server total and hint '+('bank' if bank else 'paypal'),result['total']==expected and result['hint']==(not bank) and result['before'])
+              if TARGET=='iphone': check('compact mobile checkout summary agrees',result['mobileTotal']==expected and result['mobileBefore'])
+          def remove_all():
+              stage('cleanup guest session')
+              nav(CART)
+              for _ in range(2):
+                  n=js('return document.querySelectorAll("main .line-item-product.is-default").length')
+                  if not n:break
+                  js("""const row=document.querySelector('main .line-item-product.is-default');const b=row?.querySelector('button.line-item-remove-button');if(!b||!b.form||!b.form.action.startsWith(location.origin+'/checkout/')||!b.form.action.includes('delete'))throw Error('cleanup');b.click()""")
+                  wait('document.querySelectorAll("main .line-item-product.is-default").length<'+str(n))
+              check('isolated guest cart empty',js('return document.querySelectorAll("main .line-item-product.is-default").length===0'))
+          try:
+              stage('native Safari driver')
+              d=create_driver()
+              c=d.capabilities
+              log('browser',{k:safe_text(c.get(k,'unknown')) for k in ('browserName','browserVersion','platformName','platformVersion')})
+              check('native Safari browser',c.get('browserName','').lower()=='safari')
+              if TARGET=='iphone':check('native iOS simulator',str(c.get('platformName','')).lower()=='ios')
+              else:d.set_window_size(1366,950)
+              d.set_script_timeout(8)
+              nav(TAP)
+              view=js('return {w:innerWidth,ua:navigator.userAgent}')
+              check('correct device viewport',view['w']<=500 and 'iPhone' in view['ua'] if TARGET=='iphone' else view['w']>=900 and 'Macintosh' in view['ua'])
+              consent()
+              buy(TAP,'2421587',1)
+              buy(COOL,'2421603',2)
+              nav(CART)
+              paypal=verify_main('initial PayPal',False)
+              choose('main','Banküberweisung - 3% Skonto')
+              wait('document.querySelector("[data-badart-payment-choice=main] select")?.selectedOptions[0]?.textContent.trim()==="Banküberweisung - 3% Skonto"')
+              bank=verify_main('main Vorkasse',True)
+              check('bank total lower than PayPal by applied server skonto',paypal['total']-bank['total']==-next(p[1] for p in bank['promos'] if 'Skonto bei Vorkasse' in p[0]))
+              mini_open()
+              verify_mini('mini bank',True,bank['total'])
+              choose('mini','PayPal')
+              wait('document.querySelector("[data-badart-payment-choice=main] select")?.selectedOptions[0]?.textContent.trim()==="PayPal"')
+              verify_main('mini switched PayPal',False)
+              verify_mini('mini PayPal reopens',False,paypal['total'])
+              stage('close mini and enter guest checkout')
+              js("""const s=document.querySelector('.cart-offcanvas.show .js-offcanvas-close');if(!s)throw Error('close');s.click()""")
+              wait('!document.querySelector(".cart-offcanvas.show")')
+              js("""const a=document.querySelector('main a.begin-checkout-btn[href="/checkout/confirm"]');if(!a)throw Error('checkout link');a.click()""")
+              wait('location.pathname==="/checkout/register"||location.pathname==="/checkout/confirm"')
+              wait('!!document.querySelector(".payment-methods input[type=radio]")')
+              wait('!!document.querySelector("[data-badart-checkout-payment-hint]")')
+              checkout_state(False,paypal['total'])
+              if TARGET=='iphone':
+                  js("""const s=document.querySelector('.tcinn-ac-mobile-summary-bar');if(s&&!s.parentElement.open)s.click()""")
+                  check('expanded mobile checkout summary visible',visible('[data-badart-mobile-overview=before]'))
+              stage('checkout bank radio, no order')
+              js("""const e=document.getElementById('paymentMethod1a84296425214fd7be988e8faa7dc700');if(!e||e.disabled||e.type!=='radio')throw Error('payment radio');e.scrollIntoView({block:'center'});e.click()""")
+              wait('!document.querySelector("[data-badart-checkout-payment-hint]")&&[...document.querySelectorAll("dt.tcinn-ac-summary-discount")].some(e=>e.textContent.includes("Skonto bei Vorkasse"))')
+              checkout_state(True,bank['total'])
+              remove_all()
+              print('CART_PAYMENT_QA_PASS',TARGET,'checks',len(passed),'no purchase or login',flush=True)
+              if os.environ.get('GITHUB_STEP_SUMMARY'):
+                  with open(os.environ['GITHUB_STEP_SUMMARY'],'a',encoding='utf-8') as f:f.write('## '+TARGET+' PASS\n'+'\n'.join('- PASS: '+x for x in passed)+'\nGuest checkout only; no order.\n')
+          except Exception as exc:
+              print('CART_PAYMENT_QA_INCOMPLETE',TARGET,phase,type(exc).__name__,'passed',len(passed),flush=True)
+              if d:
+                  try:log('state',js("""return {cart:location.pathname==='/checkout/cart',checkout:location.pathname.startsWith('/checkout/'),ready:document.readyState,main:!!document.querySelector('[data-badart-payment-choice=main]'),mini:!!document.querySelector('[data-badart-payment-choice=mini]'),width:innerWidth,products:document.querySelectorAll('main .line-item-product').length}"""))
+                  except Exception:pass
+              raise SystemExit(1)
+          finally:
+              if d:
+                  try:d.quit()
+                  except Exception:pass
+          PY
+      - name: Stop iOS simulator
+        if: always() && matrix.target == 'iphone'
+        run: xcrun simctl shutdown all || true
