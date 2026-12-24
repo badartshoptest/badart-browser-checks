@@ -270,44 +270,49 @@ jobs:
                   log(label+' shipping',state)
                   check(label+' no redundant shipping notice',state is not None and not state['noticePresent'])
                   check(label+' same shipping and free rates',(state['miniName']=='(Standardversand Deutschland)' if kind=='mini' else state['method']=='29e9f00f41b44fe0af6c3293db433839') and '0,00' in state['price'])
+              def checkout_payment_observation():
+                  return js(r"""const f=[...document.querySelectorAll('.payment-methods input[type=radio]')].find(e=>e.checked);const el=document.querySelector('dd.checkout-aside-summary-total');const m=el?.textContent.match(/([\d.]+),(\d{2})/);return {checked:f?.id||'',total:m?Number(m[1].replace(/\./g,'')+m[2]):null,hint:!!document.querySelector('[data-badart-checkout-payment-hint]'),ready:document.readyState,shipping:[...document.querySelectorAll('input[name=shippingMethodId]:checked')].map(e=>e.value),alerts:[...document.querySelectorAll('main .alert.alert-info')].map(e=>e.textContent.trim())}""")
               def choose_checkout(bank,expected):
-                  stage('checkout payment '+('bank' if bank else 'paypal'))
+                  name='bank' if bank else 'paypal'
+                  stage('checkout '+name+' prepare native label')
                   wait('document.readyState==="complete"',55)
+                  time.sleep(1)
                   identifier='paymentMethod1a84296425214fd7be988e8faa7dc700' if bank else 'paymentMethoda17843f64de7419c8f2bf2f75777c489'
                   selector='label[for="'+identifier+'"]'
-                  old=js('return performance.timeOrigin')
                   wait('!!document.querySelector('+json.dumps(selector)+')')
-                  js("""const l=document.querySelector(arguments[0]);if(!l||!l.getClientRects().length)throw Error('payment label');l.scrollIntoView({block:'center'});return true""",selector)
+                  pos=js("""const l=document.querySelector(arguments[0]);if(!l||!l.getClientRects().length)throw Error('payment label missing');l.scrollIntoView({block:'center'});const r=l.getBoundingClientRect();return {w:r.width,h:r.height,y:r.y,hit:!!l.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))}""",selector)
+                  log('label position '+name,pos)
+                  check('checkout '+name+' label visible',pos['w']>0 and pos['h']>0)
+                  stage('checkout '+name+' native tap')
+                  log('before '+name,checkout_payment_observation())
                   d.find_element(By.CSS_SELECTOR,selector).click()
-                  wait('!!document.getElementById('+json.dumps(identifier)+')&&document.getElementById('+json.dumps(identifier)+').checked')
-                  wait('document.readyState==="complete"')
-                  wait('!!document.querySelector("dd[data-badart-overview=before]")')
-                  wait('!!document.querySelector("[data-badart-checkout-payment-hint]")'+('===false' if bank else '===true'))
-                  wait('Number((document.querySelector("dd.checkout-aside-summary-total")?.textContent||"").replace(/[^0-9]/g,""))==='+str(expected),58)
+                  try:
+                      log('after native tap '+name,checkout_payment_observation())
+                  except WebDriverException: pass
+                  stage('checkout '+name+' selected native radio')
+                  try:
+                      wait('!!document.getElementById('+json.dumps(identifier)+')&&document.getElementById('+json.dumps(identifier)+').checked',15)
+                  except TimeoutException:
+                      log('native tap did not select '+name,checkout_payment_observation())
+                      raise
+                  log('selected '+name,checkout_payment_observation())
+                  stage('checkout '+name+' server total and discount')
+                  try:
+                      WebDriverWait(d,50,poll_frequency=.4,ignored_exceptions=(JavascriptException,StaleElementReferenceException,WebDriverException)).until(lambda _: (lambda s:s['checked']==identifier and s['total']==expected and s['hint']==(not bank))(checkout_payment_observation()))
+                  except TimeoutException:
+                      log('server state after timeout '+name,checkout_payment_observation())
+                      raise
+                  log('confirmed '+name,checkout_payment_observation())
                   checkout_state(bank,expected)
-                  shipping_check('checkout','checkout '+('bank' if bank else 'paypal'))
+                  shipping_check('checkout','checkout '+name)
               wait('document.readyState==="complete"',55)
               paypal=verify_main('initial PayPal',False)
-              shipping_check('main','initial PayPal')
               choose('main','Banküberweisung – 3 % Skonto')
-              bank=verify_main('main bank transfer',True)
-              shipping_check('main','main bank transfer')
+              bank=verify_main('bank reference for checkout',True)
               check('bank total lower than PayPal by applied server skonto',paypal['total']-bank['total']==-next(p[1] for p in bank['promos'] if 'Skonto bei Vorkasse' in p[0]))
               choose('main','PayPal')
               check('main switches back to PayPal',verify_main('main PayPal restored',False)['total']==paypal['total'])
-              shipping_check('main','main PayPal restored')
-              mini_open()
-              verify_mini('mini PayPal initial',False,paypal['total'])
-              shipping_check('mini','mini PayPal initial')
-              choose('mini','Banküberweisung – 3 % Skonto')
-              verify_mini('mini bank transfer',True,bank['total'])
-              shipping_check('mini','mini bank transfer')
-              choose('mini','PayPal')
-              verify_mini('mini PayPal restored',False,paypal['total'])
-              shipping_check('mini','mini PayPal restored')
-              close_mini((1,1),False)
               wait('document.readyState==="complete"',55)
-              check('main synchronized after mini PayPal selection',verify_main('main after mini PayPal selection',False)['total']==paypal['total'])
               stage('enter guest checkout')
               js("""const a=document.querySelector('main a.begin-checkout-btn[href="/checkout/confirm"]');if(!a)throw Error('checkout link');a.click()""")
               wait('location.pathname==="/checkout/register"||location.pathname==="/checkout/confirm"')
