@@ -162,7 +162,7 @@ jobs:
               try:
                   return driver.execute_script("""
                     const n=performance.getEntriesByType('navigation')[0];
-                    const origin=location.origin, cutoff=n?n.loadEventEnd:0;
+                    const origin=location.origin, cutoff=n&&n.loadEventEnd?n.loadEventEnd:performance.now();
                     const all=performance.getEntriesByType('resource').filter(e=>
                         Number.isFinite(e.responseEnd)&&e.responseEnd<=cutoff+50);
                     const kind=e=>{
@@ -275,6 +275,52 @@ jobs:
                       subprocess.run(["xcrun","simctl","boot",udid], check=True, timeout=120)
                       subprocess.run(["xcrun","simctl","bootstatus",udid,"-b"], check=True, timeout=360)
 
+          def navigate_iphone(driver, index):
+              # Apple's blocking GET can time out even after navigation starts.
+              # Initiate the same real Safari top-level navigation, then poll
+              # its new document and Navigation Timing without stopping loading.
+              probe = """
+                const n=performance.getEntriesByType('navigation')[0];
+                const p=new URL(arguments[0]);
+                return {same_product:location.origin===p.origin&&location.pathname===p.pathname,
+                  time_origin:performance.timeOrigin,ready:document.readyState,
+                  product:!!document.querySelector('.product-detail-name'),
+                  response_ms:n?Math.round(n.responseStart):null,
+                  dom_ms:n?Math.round(n.domContentLoadedEventEnd):null,
+                  load_ms:n?Math.round(n.loadEventEnd):null,
+                  resources:performance.getEntriesByType('resource').length};
+              """
+              before=driver.execute_script(probe,PDP)
+              diag={"sample":index+1,"states":[],"probe_errors":[]}
+              report["navigation_diagnostics"].append(diag)
+              start=time.monotonic()
+              driver.execute_script("""
+                const target=arguments[0];
+                setTimeout(()=>{if(location.href===target)location.reload();else location.assign(target);},100);
+                return true;
+              """,PDP)
+              last=None
+              while time.monotonic()-start<45:
+                  try:
+                      state=driver.execute_script(probe,PDP)
+                      state["new_document"]=state.pop("time_origin")!=before["time_origin"]
+                      key=(state["same_product"],state["new_document"],state["ready"],state["product"],state["response_ms"],state["dom_ms"],state["load_ms"])
+                      if key!=last:
+                          state["elapsed_ms"]=round((time.monotonic()-start)*1000)
+                          diag["states"].append(state)
+                          print("Native navigation:",json.dumps(state),flush=True)
+                          last=key
+                      if state["same_product"] and state["new_document"] and state["ready"]=="complete" and state["load_ms"] and state["load_ms"]>0:
+                          diag["status"]="complete"
+                          return
+                  except Exception as exc:
+                      name=safe_text(type(exc).__name__)
+                      if name not in diag["probe_errors"]:diag["probe_errors"].append(name)
+                  time.sleep(0.25)
+              diag["status"]="timeout"
+              diag["resources_at_timeout"]=resource_diagnostic(driver)
+              raise TimeoutError("Native Safari navigation did not complete within 45 seconds")
+
           def run():
               driver=None
               phase="driver startup"
@@ -292,17 +338,24 @@ jobs:
                   phase="public product navigation"
                   clicked=0
                   report["resource_diagnostics"]=[]
+                  report["navigation_diagnostics"]=[]
+                  report["threshold_ms"]=BUDGET
+                  report["necessary_cookie_clicks"]=0
                   for sample_index in range(3):
-                      driver.get(PDP)
+                      if TARGET=="iphone":navigate_iphone(driver,sample_index)
+                      else:driver.get(PDP)
                       require(same_page(driver.current_url),"Unexpected product URL")
                       WebDriverWait(driver,15).until(lambda d:d.find_element(By.CSS_SELECTOR,".product-detail-name").is_displayed())
                       report["samples_ms"].append(timing(driver))
                       report["resource_diagnostics"].append(resource_diagnostic(driver))
                       phase="necessary consent"
-                      if only_necessary(driver, initial=(sample_index==0)):clicked+=1
+                      if only_necessary(driver, initial=(sample_index==0)):
+                          clicked+=1
+                          report["necessary_cookie_clicks"]=clicked
                       require(same_page(driver.current_url),"Unexpected consent destination")
                       phase="public product navigation"
                   report["necessary_cookie_clicks"]=clicked
+                  require(clicked>=1 and all(g==[7,1,0,1] for g in report.get("necessary_cookie_groups",[])),"Missing necessary-only cookie evidence")
                   phase="layout"
                   verify_layout(driver)
                   phase="timing"
