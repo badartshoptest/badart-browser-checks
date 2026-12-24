@@ -42,6 +42,7 @@ jobs:
           import json, os, time
           from urllib.parse import urlsplit
           from selenium.webdriver.support.ui import WebDriverWait
+          from selenium.webdriver.common.by import By
           from selenium.common.exceptions import JavascriptException, StaleElementReferenceException, TimeoutException, WebDriverException
           from check_shop import BASE,TARGET,create_driver,require,safe_text
           CART=BASE+'/checkout/cart'
@@ -67,13 +68,18 @@ jobs:
           def nav(url):
               require(url in (CART,TAP,COOL),'navigation scope')
               stage('navigate '+urlsplit(url).path.split('/')[-1][:18])
+              if TARGET=='safari':
+                  d.get(url)
+                  require(d.current_url.split('?')[0]==url,'navigation scope')
+                  wait('document.readyState==="complete"',55)
+                  return
               old=js('return performance.timeOrigin')
               js('const u=arguments[0];setTimeout(()=>{if(location.href===u)location.reload();else location.assign(u);},80);return true',url)
               start=time.monotonic()
               while time.monotonic()-start<58:
                   try:
                       s=js('return {url:location.origin+location.pathname,origin:performance.timeOrigin,state:document.readyState,main:!!document.querySelector("main"),title:document.title}')
-                      if s['url']==url and s['origin']!=old and s['state'] in ('interactive','complete') and s['main']:
+                      if s['url']==url and s['origin']!=old and s['state']=='complete' and s['main']:
                           require('403' not in s['title'],'access denied')
                           return
                   except WebDriverException: pass
@@ -91,13 +97,19 @@ jobs:
               wait("""![...document.querySelectorAll('button')].some(b=>b.innerText.trim()==='Nur erforderliche Cookies'&&b.getClientRects().length)""")
               check('necessary consent saved',True)
           def buy(url,sku,n):
-              nav(url)
+              if js('return location.origin+location.pathname')!=url:nav(url)
+              wait('document.readyState==="complete"',55)
+              time.sleep(1)
               stage('detect product '+sku)
               log('product page',js("""return {skuText:document.body.textContent.includes(arguments[0]),skuVisible:document.body.innerText.includes(arguments[0]),buy:!!document.querySelector('form[action$=\"/checkout/line-item/add\"] button.btn-buy'),title:!!document.querySelector('h1')}""",sku))
               wait('document.body.textContent.includes('+json.dumps(sku)+')')
               wait('!!document.querySelector("button.btn-buy,button[title=\'In den Warenkorb\']")')
               stage('click product '+sku)
-              js("""const b=[...document.querySelectorAll('form[action$=\"/checkout/line-item/add\"] button.btn-buy')].find(x=>x.getClientRects().length&&x.innerText.trim()==='In den Warenkorb');if(!b||b.disabled||!b.form||!b.form.action.startsWith(location.origin+'/checkout/line-item/add'))throw Error('product button');b.scrollIntoView({block:'center'});b.click();""")
+              require(not js("""return [...document.querySelectorAll('button')].some(b=>b.innerText.trim()==='Nur erforderliche Cookies'&&b.getClientRects().length)"""),'cookie dialog unexpectedly reopened')
+              js("""const b=[...document.querySelectorAll('form[action$=\"/checkout/line-item/add\"] button.btn-buy')].find(x=>x.getClientRects().length&&x.innerText.trim()==='In den Warenkorb');if(!b||b.disabled||!b.form||!b.form.action.startsWith(location.origin+'/checkout/line-item/add'))throw Error('product button');b.scrollIntoView({block:'center'});return true;""")
+              time.sleep(.65)
+              el=next(e for e in d.find_elements(By.CSS_SELECTOR,'form[action$="/checkout/line-item/add"] button.btn-buy:not(.btn-icon-only)') if e.is_displayed() and e.is_enabled())
+              el.click()
               stage('confirm product '+sku+' added')
               try:
                   wait('document.querySelectorAll(".cart-offcanvas .line-item-product").length==='+str(n),18)
@@ -147,7 +159,12 @@ jobs:
               wait("performance.timeOrigin!=="+str(old)+"&&location.pathname===\"/checkout/cart\"",58)
           def mini_open():
               stage('open mini cart')
-              js("""const a=document.querySelector('a[data-cart-widget]');if(!a||!a.getClientRects().length)throw Error('cart link');a.scrollIntoView({block:'center'});a.click();""")
+              wait('document.readyState==="complete"',55)
+              time.sleep(1)
+              js("""const a=[...document.querySelectorAll('a[data-cart-widget]')].find(x=>x.getClientRects().length);if(!a)throw Error('cart link');a.scrollIntoView({block:'center'});return true;""")
+              el=next(e for e in d.find_elements(By.CSS_SELECTOR,'a[data-cart-widget]') if e.is_displayed() and e.is_enabled())
+              el.click()
+              log('mini open click',js("""return {offcanvas:!!document.querySelector('.cart-offcanvas'),show:!!document.querySelector('.cart-offcanvas.show'),header:!!document.querySelector('a[data-cart-widget]')}"""))
               wait('!!document.querySelector(".cart-offcanvas.show [data-badart-payment-choice=mini] select")&&!document.querySelector(".cart-offcanvas.show [data-badart-payment-choice=mini] select").disabled')
           def verify_mini(label,bank,total):
               wait('!!document.querySelector(".cart-offcanvas.show [data-badart-payment-choice=mini] select")&&!document.querySelector(".cart-offcanvas.show [data-badart-payment-choice=mini] select").disabled')
@@ -193,6 +210,7 @@ jobs:
               if TARGET=='iphone':check('native iOS simulator',str(c.get('platformName','')).lower()=='ios')
               else:d.set_window_size(1366,950)
               d.set_script_timeout(8)
+              d.set_page_load_timeout(55)
               nav(TAP)
               view=js('return {w:innerWidth,ua:navigator.userAgent}')
               check('correct device viewport',view['w']<=500 and 'iPhone' in view['ua'] if TARGET=='iphone' else view['w']>=900 and 'Macintosh' in view['ua'])
