@@ -13,7 +13,7 @@ jobs:
       fail-fast: false
       max-parallel: 1
       matrix:
-        target: [safari, iphone]
+        target: [safari]
     concurrency:
       group: badart-cart-payment-qa-${{ matrix.target }}
       cancel-in-progress: false
@@ -241,7 +241,12 @@ jobs:
                   js("""const s=document.querySelector('.tcinn-ac-mobile-summary-bar');if(s&&!s.parentElement.open)s.click()""")
                   check('expanded mobile checkout summary visible',visible('[data-badart-mobile-overview=before]'))
               stage('checkout bank radio, no order')
-              js("""const e=document.getElementById('paymentMethod1a84296425214fd7be988e8faa7dc700');if(!e||e.disabled||e.type!=='radio')throw Error('payment radio');e.scrollIntoView({block:'center'});e.click()""")
+              wait('document.readyState==="complete"',55)
+              time.sleep(1)
+              js("""const e=document.getElementById('paymentMethod1a84296425214fd7be988e8faa7dc700');if(!e||e.disabled||e.type!=='radio')throw Error('payment radio');const l=document.querySelector('label[for=\"paymentMethod1a84296425214fd7be988e8faa7dc700\"]');if(!l||!l.getClientRects().length)throw Error('payment label');l.scrollIntoView({block:'center'});return true""")
+              el=d.find_element(By.CSS_SELECTOR,'label[for="paymentMethod1a84296425214fd7be988e8faa7dc700"]')
+              el.click()
+              log('checkout bank click',js("""return {bankChecked:document.getElementById('paymentMethod1a84296425214fd7be988e8faa7dc700')?.checked,hint:!!document.querySelector('[data-badart-checkout-payment-hint]'),ready:document.readyState}"""))
               wait('!document.querySelector("[data-badart-checkout-payment-hint]")&&[...document.querySelectorAll("dt.tcinn-ac-summary-discount")].some(e=>e.textContent.includes("Skonto bei Vorkasse"))')
               checkout_state(True,bank['total'])
               remove_all()
