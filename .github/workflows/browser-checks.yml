@@ -396,6 +396,43 @@ jobs:
               require(len(checks)==17,"Unexpected number of function checks")
               report["findings"].extend([k+" failed" for k,v in checks.items() if not v])
 
+          def pilot_layout(driver):
+              # Additional post-deploy gate: existing 17 checks and timing limits remain identical.
+              WebDriverWait(driver,15).until(lambda d:d.execute_script("""
+                const p=document.querySelector('#badart-accordion-panel-cross-zubehor');
+                return p && p.getBoundingClientRect().height>50;
+              """))
+              r=driver.execute_script("""
+                const q=s=>document.querySelector(s), css=e=>getComputedStyle(e);
+                const t=q('.badart-modern-product-tabs'),title=q('.product-detail-name');
+                const d=q('.product-detail-delivery-information'),f=q('.product-detail-features');
+                const panels=[...document.querySelectorAll('.product-detail-buy .product-detail-container')];
+                return {width:innerWidth,client:document.documentElement.clientWidth,scroll:document.documentElement.scrollWidth,
+                  tabDirection:css(t).flexDirection,fontSize:css(title).fontSize,fontWeight:css(title).fontWeight,
+                  deliveryMargin:css(d).marginBottom,featuresTop:css(f).marginTop,
+                  metadata:panels.map(e=>({display:css(e).display,y:Math.round(e.getBoundingClientRect().y)})),
+                  activeAccessory:q('#badart-accordion-button-cross-zubehor').getAttribute('aria-expanded')==='true',
+                  accessoryHeight:Math.round(q('#badart-accordion-panel-cross-zubehor').getBoundingClientRect().height)};
+              """)
+              mobile=TARGET=="iphone"
+              checks={"responsive_tabs":r["tabDirection"]==("column" if mobile else "row"),
+                  "mobile_title":not mobile or (r["fontSize"]=="21px" and r["fontWeight"]=="600"),
+                  "delivery":r["deliveryMargin"]=="8px","benefit_spacing":r["featuresTop"]=="8px",
+                  "manufacturer_row":mobile or (len(r["metadata"])>=3 and all(x["display"]=="inline-block" for x in r["metadata"]) and len({x["y"] for x in r["metadata"]})==1),
+                  "accessory_initially_open":r["activeAccessory"] and r["accessoryHeight"]>50,
+                  "no_horizontal_overflow":r["scroll"]<=r["client"]+2}
+              # DOM clicks only on verified accordion buttons, never on a purchase control.
+              for key,id in (("properties","badart-accordion-button-properties"),("description","badart-accordion-button-description")):
+                  before=driver.execute_script("return document.getElementById(arguments[0]).getAttribute('aria-expanded')",id)
+                  driver.execute_script("const e=document.getElementById(arguments[0]);if(e.tagName!=='BUTTON'||!e.classList.contains('badart-modern-product-tab'))throw Error('not an accordion');e.click()",id)
+                  WebDriverWait(driver,8).until(lambda d:d.execute_script("return document.getElementById(arguments[0]).getAttribute('aria-expanded')",id)!=before)
+                  after=driver.execute_script("return document.getElementById(arguments[0]).getAttribute('aria-expanded')",id)
+                  checks["tab_"+key]=after!=before
+                  driver.execute_script("document.getElementById(arguments[0]).click()",id)
+                  WebDriverWait(driver,8).until(lambda d:d.execute_script("return document.getElementById(arguments[0]).getAttribute('aria-expanded')",id)==before)
+              report["pilot_layout"]={"geometry":r,"checks":checks}
+              report["findings"].extend(["pilot_"+k+" failed" for k,v in checks.items() if not v])
+
           def native_iphone():
               # Apple's WebDriver is sufficient for web content. No Appium or WDA
               # competes for the simulator. Only retry initialization, before
@@ -535,6 +572,8 @@ jobs:
                           report["findings"].append(k+" timing budget failed")
                   report["median_ms"]=medians
                   report["threshold_ms"]=BUDGET
+                  phase="post-pilot layout"
+                  pilot_layout(driver)
                   report["status"]="FAIL" if report["findings"] else "PASS"
               except AssertionError as exc:
                   report["findings"].append(str(exc));report["status"]="FAIL"
@@ -549,7 +588,7 @@ jobs:
                   # output must not obscure cookie evidence or verdict.
                   keys=("target","status","findings","environment","requested_simulator","samples_ms",
                         "median_ms","threshold_ms","necessary_cookie_groups","necessary_cookie_clicks",
-                        "consent_followups","geometry","checks")
+                        "consent_followups","geometry","checks","pilot_layout")
                   summary={key:report[key] for key in keys if key in report}
                   diag=report.get("purchase_button_diagnostic")
                   if diag:
@@ -585,3 +624,150 @@ jobs:
         timeout-minutes: 2
         run: |
           xcrun simctl shutdown all || true
+
+  responsive-pilot:
+    if: github.repository == 'badartshoptest/badart-browser-checks' && github.event.repository.private == false && github.ref == 'refs/heads/qa/pdp-safari-2026-12-23' && github.event_name == 'workflow_dispatch' && inputs.target == 'apple' && inputs.consent == 'necessary' && inputs.apple_runner == 'macos-15-intel'
+    name: Quooker responsive 1366 and 390
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    concurrency:
+      group: badart-pdp-responsive
+      cancel-in-progress: false
+    steps:
+      - name: Testcode lesen
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - name: Python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.13'
+      - name: Public pages only - necessary cookies, no cart
+        env:
+          TARGET: chrome
+          CONSENT: necessary
+        run: |
+          python -m pip install --disable-pip-version-check -r requirements.txt
+          python - <<'PY'
+          import json, time
+          from pathlib import Path
+          from selenium import webdriver
+          from selenium.webdriver.support.ui import WebDriverWait
+          root="https://www.badart-shop.de/"
+          pages={
+            "edelstahl":"quooker-pro3-fusion-square-kochendwasserspender-fuer-warmwasseranschluss-edelstahl-3fsrvs",
+            "chrom":"quooker-pro3-fusion-square-kochendwasserspender-fuer-warmwasseranschluss-chrom-3fschr",
+            "gessi":"gessi-inedito-einhebelmischer-mit-schwenkarm-und-auszugsbrause-mit-1-strahlfunktion-kupfer-gebuerstet-pvd-60433708"
+          }
+          report={"status":"PASS","results":[],"necessary_cookie_groups":[],"necessary_cookie_clicks":0}
+          def need(ok,msg):
+              if not ok: raise AssertionError(msg)
+          def consent(d,first):
+              match="""
+                const visible=e=>e.getClientRects().length>0&&getComputedStyle(e).visibility==='visible'&&!e.disabled;
+                return [...document.querySelectorAll('button')].filter(e=>visible(e)&&arguments[0].includes(e.innerText.trim())).length;
+              """
+              click="""
+                const visible=e=>e.getClientRects().length>0&&getComputedStyle(e).visibility==='visible'&&!e.disabled;
+                const m=[...document.querySelectorAll('button')].filter(e=>visible(e)&&arguments[0].includes(e.innerText.trim()));
+                if(m.length!==1)throw Error('Unexpected consent control'); m[0].click();
+              """
+              labels=["Nur erforderliche Cookies","Nur notwendige Cookies","Nur technisch notwendige Cookies"]
+              if not first and not d.execute_script(match,labels): return
+              WebDriverWait(d,15).until(lambda x:x.execute_script(match,["Datenschutzeinstellungen"])==1)
+              d.execute_script(click,["Datenschutzeinstellungen"])
+              WebDriverWait(d,15).until(lambda x:x.execute_script("return document.querySelectorAll('input[aria-label^=cookie-group-switch-]').length>=7"))
+              g=d.execute_script("""
+                const g=[...document.querySelectorAll('input[aria-label^=cookie-group-switch-]')];
+                return [g.length,g.filter(b=>b.checked&&b.disabled&&b.getAttribute('aria-label')==='cookie-group-switch-funktionale').length,g.filter(b=>b.checked&&!b.disabled).length,g.filter(b=>b.checked).length]
+              """)
+              report["necessary_cookie_groups"].append(g)
+              need(g==[7,1,0,1],"Cookie groups were not necessary only")
+              WebDriverWait(d,15).until(lambda x:x.execute_script(match,labels)==1)
+              d.execute_script(click,labels)
+              report["necessary_cookie_clicks"]+=1
+              WebDriverWait(d,15).until(lambda x:x.execute_script(match,labels)==0)
+          def layout(d,key,width):
+              isq=key!="gessi"; mobile=width==390
+              if isq:
+                  WebDriverWait(d,15).until(lambda x:x.execute_script("const e=document.querySelector('#badart-accordion-panel-cross-zubehor');return e&&e.getBoundingClientRect().height>50"))
+              r=d.execute_script("""
+                const q=s=>document.querySelector(s),c=e=>getComputedStyle(e),title=q('.product-detail-name'),t=q('.badart-modern-product-tabs'),p=q('#badart-accordion-panel-cross-zubehor');
+                const tabs=[...document.querySelectorAll('.badart-modern-product-tab')],m=[...document.querySelectorAll('.product-detail-buy .product-detail-container')];
+                return {width:innerWidth,client:document.documentElement.clientWidth,scroll:document.documentElement.scrollWidth,
+                  brand:q('.product-detail-buy [itemprop=brand] [itemprop=name]')?.getAttribute('content'),
+                  scope:document.body.matches('body.is-ctl-product:has(.product-detail-buy [itemprop="brand"] [itemprop="name"][content="Quooker" i])'),
+                  tabs:c(t).flexDirection,tabY:tabs.map(e=>Math.round(e.getBoundingClientRect().y)),
+                  title:c(title).fontSize,weight:c(title).fontWeight,
+                  delivery:c(q('.product-detail-delivery-information')).marginBottom,features:c(q('.product-detail-features')).marginTop,
+                  metadata:m.map(e=>({display:c(e).display,y:Math.round(e.getBoundingClientRect().y)})),
+                  accessory:p?{height:Math.round(p.getBoundingClientRect().height),open:q('#badart-accordion-button-cross-zubehor').getAttribute('aria-expanded')==='true'}:null};
+              """)
+              checks={"viewport":r["width"]==width,"brand":r["brand"]==("Quooker" if isq else "Gessi"),
+                  "overflow":r["scroll"]<=r["client"]+2,"tabs":r["tabs"]==("row" if isq and not mobile else "column")}
+              if isq:
+                  checks.update({"title":not mobile or (r["title"]=="21px" and r["weight"]=="600"),
+                      "delivery":r["delivery"]=="8px","benefits":r["features"]=="8px",
+                      "metadata":mobile or (len(r["metadata"])>=3 and all(x["display"]=="inline-block" for x in r["metadata"]) and len({x["y"] for x in r["metadata"]})==1),
+                      "accessory":r["accessory"]["open"] and r["accessory"]["height"]>50,
+                      "tabs_same_row":mobile or len(set(r["tabY"]))==1})
+                  for id in ["badart-accordion-button-properties","badart-accordion-button-description"]:
+                      old=d.execute_script("return document.getElementById(arguments[0]).getAttribute('aria-expanded')",id)
+                      d.execute_script("const e=document.getElementById(arguments[0]);if(e.tagName!=='BUTTON'||!e.classList.contains('badart-modern-product-tab'))throw Error('not an accordion');e.click()",id)
+                      WebDriverWait(d,10).until(lambda x:x.execute_script("return document.getElementById(arguments[0]).getAttribute('aria-expanded')",id)!=old)
+                      d.execute_script("document.getElementById(arguments[0]).click()",id)
+                      WebDriverWait(d,10).until(lambda x:x.execute_script("return document.getElementById(arguments[0]).getAttribute('aria-expanded')",id)==old)
+                      checks[id]=True
+              else:
+                  checks["negative_control"]=not r["scope"] and (mobile or (r["delivery"]=="24px" and all(x["display"]!="inline-block" for x in r["metadata"])))
+              # Scroll merely for visibility and hit testing, no click or form interaction.
+              d.execute_script("document.querySelector('#productDetailPageBuyProductForm button[type=submit]').scrollIntoView({block:'center',behavior:'instant'})")
+              def unobstructed(x):
+                  return x.execute_script("""
+                    const b=document.querySelector('#productDetailPageBuyProductForm button[type=submit]'),r=b.getBoundingClientRect();
+                    const x=r.x+r.width/2,y=r.y+r.height/2;
+                    return !b.disabled&&x>=0&&x<innerWidth&&y>=0&&y<innerHeight&&b.contains(document.elementFromPoint(x,y));
+                  """)
+              WebDriverWait(d,10).until(unobstructed)
+              checks["purchase_button_unobstructed"]=True
+              # Screenshots only from fresh, public necessary-cookie sessions.
+              Path("pilot-screens").mkdir(exist_ok=True)
+              d.save_screenshot("pilot-screens/"+key+"-"+str(width)+"-buy.png")
+              d.execute_script("document.querySelector('.badart-modern-product-tabs').scrollIntoView({block:'start',behavior:'instant'})")
+              time.sleep(0.7)
+              d.save_screenshot("pilot-screens/"+key+"-"+str(width)+"-tabs.png")
+              report["results"].append({"product":key,"geometry":r,"checks":checks})
+              need(all(checks.values()),"responsive "+key+" "+str(width)+" failed")
+          for width in [1366,390]:
+              d=None
+              try:
+                  o=webdriver.ChromeOptions()
+                  o.add_argument("--headless=new")
+                  o.add_argument("--disable-dev-shm-usage")
+                  o.add_argument("--window-size=1366,950")
+                  if width==390:
+                      o.add_experimental_option("mobileEmulation",{"deviceMetrics":{"width":390,"height":844,"pixelRatio":3,"mobile":True,"touch":True}})
+                  d=webdriver.Chrome(options=o)
+                  d.set_page_load_timeout(45)
+                  for i,(key,path) in enumerate(pages.items()):
+                      d.get(root+path)
+                      need(d.current_url.rstrip("/")== (root+path).rstrip("/"),"unexpected destination")
+                      consent(d,i==0)
+                      layout(d,key,width)
+              except Exception as e:
+                  report["status"]="FAIL"
+                  report.setdefault("errors",[]).append({"width":width,"type":type(e).__name__,"detail":str(e).splitlines()[0][:140]})
+              finally:
+                  if d: d.quit()
+          if len(report["results"])!=6 or len(report["necessary_cookie_groups"])<2: report["status"]="FAIL"
+          print("PILOT_RESPONSIVE "+json.dumps(report,separators=(",",":")),flush=True)
+          raise SystemExit(0 if report["status"]=="PASS" else 1)
+          PY
+      - name: Public visual evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: quooker-public-pilot-views
+          path: pilot-screens/*.png
+          retention-days: 1
+          if-no-files-found: warn
