@@ -161,7 +161,7 @@ jobs:
                   """,kind)
               def stable(_):
                   r=read()
-                  return r if r and r['pay']==method and r['country']==country and r['qty']==qty and r['total'] and r['ship'] is not None else False
+                  return r if r and r['pay']==method and r['country']==country and r['qty']==qty and r['total'] and r['ship'] is not None and (r['applied'] is not None)==(method==BANK) and r['fit'] else False
               try:r=WebDriverWait(d,45,poll_frequency=.4,ignored_exceptions=(WebDriverException,)).until(stable)
               except TimeoutException:
                   log('last state',read());raise
@@ -216,8 +216,15 @@ jobs:
               wait('!!document.querySelector("main select[name=countryId]")')
               def pick(selector,name):
                   stage('select '+name)
+                  scope=selector.split(' ')[0]
+                  price="document.querySelector("+json.dumps(scope+' .line-item-product .line-item-total-price-value')+")?.textContent.trim()"
+                  before=js('return '+price)
+                  require(before,'initial price')
                   wait('!!document.querySelector('+json.dumps(selector)+')&&!document.querySelector('+json.dumps(selector)+').disabled')
-                  js("""const f=document.querySelector(arguments[0]),o=[...f.options].find(x=>x.textContent.trim()===arguments[1]&&!x.disabled);if(!o||!f.getClientRects().length)throw Error('country control');f.scrollIntoView({block:'center'});f.value=o.value;f.dispatchEvent(new Event('input',{bubbles:true}));f.dispatchEvent(new Event('change',{bubbles:true}))""",selector,name)
+                  guarded=js("""const f=document.querySelector(arguments[0]),o=[...f.options].find(x=>x.textContent.trim()===arguments[1]&&!x.disabled);if(!o||!f.getClientRects().length)throw Error('country control');f.scrollIntoView({block:'center'});f.value=o.value;f.dispatchEvent(new Event('input',{bubbles:true}));f.dispatchEvent(new Event('change',{bubbles:true}));const h=f.closest('main')?.querySelector('[data-badart-payment-hint]');return !h||getComputedStyle(h).visibility==='hidden'||!h.getClientRects().length""",selector,name)
+                  if scope=='main':check('previous savings hidden while changing country',guarded)
+                  wait("document.readyState!=='loading' && !!("+price+") && ("+price+")!=="+json.dumps(before),58)
+                  check('country prices refreshed '+scope+' '+name,js('return '+price)!=before)
               wait("!!document.querySelector('main [data-badart-payment-choice=main] select[id^=badart-payment-choice-]')")
               if js("return document.querySelector('main [data-badart-payment-choice=main] select[id^=badart-payment-choice-]').selectedOptions[0].textContent.trim()")!=PP:choose('main',PP)
               one=pair('main',DE,1)
