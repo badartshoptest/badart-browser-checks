@@ -11,14 +11,14 @@ on:
       mobile_runner:
         description: Apple simulator host
         type: choice
-        options: [macos-15, macos-15-intel, macos-26]
-        default: macos-15
+        options: [macos-15-intel, macos-26-intel, macos-15, macos-26]
+        default: macos-15-intel
         required: true
 permissions:
   contents: read
 jobs:
   verify:
-    if: github.repository == 'badartshoptest/badart-browser-checks' && github.event.repository.private == false && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && (inputs.mobile_runner == 'macos-15' || inputs.mobile_runner == 'macos-15-intel' || inputs.mobile_runner == 'macos-26') && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
+    if: github.repository == 'badartshoptest/badart-browser-checks' && github.event.repository.private == false && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && (inputs.mobile_runner == 'macos-15' || inputs.mobile_runner == 'macos-15-intel' || inputs.mobile_runner == 'macos-26' || inputs.mobile_runner == 'macos-26-intel') && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
     name: Safari Checkout ${{ matrix.target }}
     runs-on: ${{ matrix.target == 'iphone' && inputs.mobile_runner || 'macos-15-intel' }}
     timeout-minutes: 18
@@ -50,7 +50,20 @@ jobs:
           sudo /usr/bin/safaridriver --enable
       - name: Native iOS simulator
         if: matrix.target == 'iphone'
-        run: python mobile_setup.py
+        run: |
+          python mobile_setup.py
+          python - <<'PY'
+          import json,subprocess,time
+          from pathlib import Path
+          caps=json.loads(Path('mobile-capabilities.json').read_text())
+          udid=caps['appium:udid']
+          developer=subprocess.check_output(['xcode-select','-p'],text=True).strip()
+          sim=Path(developer)/'Applications'/'Simulator.app'
+          subprocess.run(['open','-a',str(sim),'--args','-CurrentDeviceUDID',udid],check=True,timeout=40)
+          time.sleep(8)
+          subprocess.run(['xcrun','simctl','bootstatus',udid,'-b'],check=True,timeout=90)
+          print('iOS simulator window requested for the selected phone')
+          PY
       - name: Check existing test cart and disclosure only
         env:
           SHOP_TEST_EMAIL: ${{ secrets.SHOP_TEST_EMAIL }}
