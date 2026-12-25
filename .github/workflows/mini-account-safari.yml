@@ -8,13 +8,13 @@ permissions:
 jobs:
   safari:
     if: github.repository == 'badartshoptest/badart-browser-checks' && github.event.repository.private == false && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && github.ref == 'refs/heads/qa/cart-payments-safari-2026-12-24'
-    name: Safari cart and checkout timings ${{ matrix.mode }} ${{ matrix.target }}
+    name: Safari mini cart click to usable ${{ matrix.mode }} ${{ matrix.target }}
     strategy:
       fail-fast: false
       max-parallel: 1
       matrix:
         target: [safari]
-        mode: [guest]
+        mode: [guest, customer]
     concurrency:
       group: badart-${{ matrix.mode == 'customer' && 'login' || 'guest-vouchers' }}-target-${{ matrix.target }}-macos-15-intel
       cancel-in-progress: false
@@ -345,7 +345,7 @@ jobs:
           def readcart(k):
               return js(r"""
               const r=document.querySelector(arguments[0]),mini=arguments[1],t=e=>e?.textContent.trim().replace(/\s+/g,' ')||'';
-              if(!r||document.readyState!=='complete'||document.fonts.status!=='loaded'||location.pathname!=='/checkout/cart'||location.origin!=='https://www.badart-shop.de')return null;
+              if(!r||document.readyState!=='complete'||document.fonts.status!=='loaded'||(location.pathname!=='/checkout/cart'&&!(mini&&location.pathname===arguments[2]))||location.origin!=='https://www.badart-shop.de')return null;
               const q=s=>r.querySelector(s),all=s=>[...r.querySelectorAll(s)],price=e=>{const m=t(e).match(/([\d.]+),(\d{2})\s*€/);return m?Number(m[1].replace(/\./g,'')+m[2]):null};
               const panel=q('.ba-cart-goals'),land=q('select[id^=badart-shipping-address-]')||q('select[name=countryId]')||(!mini&&q('select[name=shippingMethodId],.badart-shipping-country')),pay=q('select[id^=badart-payment-choice-]'),h=q('[data-badart-payment-hint]');
               if((mini&&(!land||land.disabled||!land.value))||!pay||pay.disabled||q('.badart-mini-prices-pending,[data-badart-payment-choice][aria-busy=true]'))return null;
@@ -364,7 +364,7 @@ jobs:
                 fit:[panel,pay,...all('.ba-goal-track,.ba-goal-fill,[data-badart-payment-hint]')].every(fits),
                 order:!!panel&&box(panel).bottom<=box(pay).top+1&&(!land||!fits(land)||(box(panel).bottom<=box(land).top+1&&box(land).bottom<=box(pay).top+1)),
                 weight:all('.ba-goal,.ba-goal-rest,.ba-goal-ok,[data-badart-payment-hint],[data-badart-payment-hint] strong').every(e=>parseInt(getComputedStyle(e).fontWeight)<=600)
-              }""",root(k),k==O)
+              }""",root(k),k==O,urlsplit(TAP).path)
           def settled(k,accept=lambda a:True,seconds=50):
               previous=None
               since=0
@@ -747,28 +747,39 @@ jobs:
               log('PERF navigation',{'view':name,'sample':i,**timing})
               check('valid navigation metrics',timing['firstByte']>0 and timing['load']>=timing['firstByte'])
           def perf_mini(i):
-              require(at('/checkout/cart'))
+              require(at('/checkout/cart') or at(urlsplit(TAP).path))
               js(r"""
                 const a=[...document.querySelectorAll('[data-off-canvas-cart] a.header-cart-btn')].find(e=>e.getClientRects().length&&e.getBoundingClientRect().width>0);if(!a)throw Error('missing header');
                 a.addEventListener('click',()=>{
-                  const t=performance.now(),run=window.__baTimingQA={};
-                  function track(){const r=document.querySelector('.cart-offcanvas.show'),p=r?.querySelector('select[id^=badart-payment-choice-]'),sum=r?.querySelector('.badart-mini-grandtotal strong:last-child');
+                  const t=performance.now(),run=window.__baTimingQA={start:t};
+                  function track(){const r=document.querySelector('.cart-offcanvas.show'),p=r?.querySelector('select[id^=badart-payment-choice-]'),sum=r?.querySelector('.badart-mini-grandtotal strong:last-child'),land=r?.querySelector('select[id^=badart-shipping-address-],select[name=countryId]');
                     const elapsed=Math.round(performance.now()-t);
-                    if(r&&r.querySelector('.line-item-product')&&sum?.textContent.includes('€')&&!run.first)run.first=elapsed;
-                    if(run.first&&p&&!p.disabled&&!r.querySelector('.badart-mini-prices-pending,[aria-busy=true]')&&r.getBoundingClientRect().right<=innerWidth+1&&r.getBoundingClientRect().width>0){run.ready=elapsed;return}
+                    if(r?.querySelector('.line-item-product')&&!run.items)run.items=elapsed;
+                    if(run.items&&sum?.textContent.includes('€')&&!run.first)run.first=elapsed;
+                    if(run.first&&p&&p.value&&!p.disabled&&!r.querySelector('.badart-mini-prices-pending,[aria-busy=true]')&&r.getBoundingClientRect().right<=innerWidth+1&&r.getBoundingClientRect().width>0){
+                      if(!run.ready)run.ready=elapsed;
+                      if(land&&!land.disabled&&land.value&&r.querySelector('.ba-cart-goals')&&p.getClientRects().length&&land.getClientRects().length){
+                          run.all=elapsed;run.firstPrice=sum.innerText.trim()===document.querySelector('main dd.checkout-aside-summary-total')?.innerText.trim();run.initial=sum.innerText.replace(/\D/g,'');return;
+                      }
+                    }
                     if(elapsed<25000)requestAnimationFrame(track)
                   }requestAnimationFrame(track)
                 },{once:true,capture:true});""")
               mini_open()
-              settled(O)
-              try:wait('!!window.__baTimingQA?.ready',8)
+              b=settled(O)
+              try:wait('!!window.__baTimingQA?.all',8)
               except TimeoutException:pass
-              v=js('return window.__baTimingQA||{}')
-              log('PERF mini',{'sample':i,**v})
-              check('mini ready after native click',bool(v.get('ready')))
-              closemini()
+              v=js("""const x=window.__baTimingQA||{},resources=[];for(const e of performance.getEntriesByType('resource')){
+                    if(e.startTime<x.start-4)continue;const path=new URL(e.name).pathname;
+                    const name=path==='/checkout/cart'?'cart':path.includes('offcanvas')?'drawer':path.endsWith('address-manager')?'address':null;
+                    if(name)resources.push([name,Math.round(e.startTime-x.start),Math.round(e.duration)])}
+                    const {start,initial,firstPrice,...metrics}=x;return {...metrics,initialOK:Number(initial)===arguments[0],resources}""",b['total'])
+              log('PERF mini',{'sample':i,'from':'cart' if i<=3 else 'product',**v})
+              check('ready under 1000 ms including country',0<v.get('all',99999)<1000)
+              check('initial total correct',v['initialOK'])
+              return b
           def drawer_probe(i):
-              require(at('/checkout/cart'))
+              require(at('/checkout/cart') or at(urlsplit(TAP).path))
               def overlay():
                   return js(r"""const shown=n=>n&&n.getClientRects().length&&getComputedStyle(n).visibility==='visible';const header=[...document.querySelectorAll('[data-off-canvas-cart] a.header-cart-btn')].find(shown);
                   const box=header?.getBoundingClientRect(),hit=box&&document.elementFromPoint((box.left+box.right)/2,(box.top+box.bottom)/2),m=[...document.querySelectorAll('dialog[open],.modal.show')].find(shown);
@@ -788,38 +799,25 @@ jobs:
                       return
                   close.click()
                   wait(lambda:not overlay()['modal'],8)
-              try:perf_mini(i)
+              try:return perf_mini(i)
               except WebDriverException as e:
                   log('PERF drawer issue',{'kind':type(e).__name__,'status':overlay()})
                   check('drawer measured',False)
                   nav(CART)
           def perf_checks():
               nav(CART)
-              for i in range(1,4):
-                  stage('cart timing '+str(i))
+              for i in range(1,6):
+                  stage('cart reference '+str(i))
                   a=settled(M)
-                  nav_metrics('cart',i)
-                  require(settled(M)['total']==a['total'])
-                  stage('checkout timing '+str(i))
-                  path='/checkout/register' if guest else '/checkout/confirm'
-                  js("""const a=document.querySelector('main a.begin-checkout-btn')||[...document.querySelectorAll('main a')].find(e=>e.innerText.trim()==='Zur Kasse');if(location.pathname!=='/checkout/cart'||!a||new URL(a.href).origin!==location.origin||!['/checkout/confirm','/checkout/register'].includes(new URL(a.href).pathname))throw Error('checkout');const url=a.href;setTimeout(()=>{if(a.isConnected&&a.href===url&&location.pathname==='/checkout/cart')a.click()},100);return true""")
-                  try:
-                      wait("location.pathname==="+json.dumps(path)+"&&document.readyState==='complete'&&!!document.querySelector('main dd.checkout-aside-summary-total')",45)
-                      require(at(path))
-                      nav_metrics('checkout',i)
-                      v=js(r"""const sum=document.querySelector('main dd.checkout-aside-summary-total'),m=sum?.innerText.match(/([\d.]+),(\d{2})\s*€/);return {totalOK:!!m&&Number(m[1].replace(/\./g,'')+m[2])===arguments[0],errors:[...document.querySelectorAll('main .alert-danger')].filter(e=>e.getClientRects().length).length,terms:!!document.querySelector('.tcinn-ac-confirm-tos input[type=checkbox]:checked')}""",a['total'])
-                      log('PERF status',v)
-                      check('correct checkout with no alerts',v['totalOK'] and not v['errors'] and not v['terms'])
-                  except TimeoutException:
-                      log('PERF timeout',{'sample':i,'atCart':at('/checkout/cart'),'atCheckout':at(path)})
-                      check('checkout reached',False)
-                      require(at('/checkout/cart') or at(path))
-                  nav(CART)
-                  require(settled(M)['total']==a['total'])
-                  try:drawer_probe(i)
-                  except (WebDriverException,StopIteration) as e:
-                      log('PERF interrupted',{'kind':type(e).__name__})
-                      check('drawer reached',False)
+                  if i>3:nav(TAP)
+                  b=drawer_probe(i)
+                  if b:
+                      for k in ('items','discounts','total','pay','ship','goals'):
+                          check('main vs drawer '+k,sorted(a[k])==sorted(b[k]) if k in ('items','discounts') else a[k]==b[k])
+                      check('shipping and payment usable',b['de'] and b['selector'] and b['fit'])
+                      closemini()
+                  else:
+                      check('missing drawer sample',False)
                       nav(CART)
                   require(settled(M)['total']==a['total'])
           def test():
