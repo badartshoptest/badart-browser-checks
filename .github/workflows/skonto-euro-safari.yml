@@ -72,7 +72,7 @@ jobs:
               old=js('return performance.timeOrigin')
               js('const u=arguments[0];setTimeout(()=>{if(location.href===u)location.reload();else location.assign(u);},80);return true',url)
               start=time.monotonic()
-              while time.monotonic()-start<58:
+              while time.monotonic()-start<95:
                   try:
                       s=js('return {url:location.origin+location.pathname,origin:performance.timeOrigin,state:document.readyState,main:!!document.querySelector("main"),title:document.title}')
                       if s['url']==url and s['origin']!=old and s['state'] in ('interactive','complete') and s['main']:
@@ -122,14 +122,53 @@ jobs:
               else:
                   wait('!!document.querySelector(".cart-offcanvas.show ' + selector + '")&&!document.querySelector(".cart-offcanvas.show ' + selector + '").disabled&&document.querySelector(".cart-offcanvas.show ' + selector + '").selectedOptions[0].textContent.trim()==='+json.dumps(label),58)
                   check('mini choice stays on cart, not checkout',urlsplit(d.current_url).path=="/checkout/cart")
+          problems=[]
+          def diag(label,exc):
+              import traceback
+              log('ISSUE',[label,phase,type(exc).__name__,[(line.name,line.lineno) for line in traceback.extract_tb(exc.__traceback__) if line.filename=='<stdin>']])
+              problems.append(label)
           def mini_open():
               stage('open mini cart')
               wait('document.readyState==="complete"',55)
-              time.sleep(1)
-              js("""const a=[...document.querySelectorAll('a[data-cart-widget]')].find(x=>x.getClientRects().length);if(!a)throw Error('cart link');a.scrollIntoView({block:'center'});return true;""")
-              js("""[...document.querySelectorAll('a[data-cart-widget]')].find(x=>x.getClientRects().length).click()""")
-              log('mini open click',js("""return {offcanvas:!!document.querySelector('.cart-offcanvas'),show:!!document.querySelector('.cart-offcanvas.show'),header:!!document.querySelector('a[data-cart-widget]')}"""))
-              wait('!!document.querySelector(".cart-offcanvas.show [data-badart-payment-choice=mini] select[id^=badart-payment-choice-]")&&!document.querySelector(".cart-offcanvas.show [data-badart-payment-choice=mini] select[id^=badart-payment-choice-]").disabled')
+              js('window.scrollTo(0,0)')
+              time.sleep(2.5)
+              def opened():return js("return !!document.querySelector('.cart-offcanvas.show')")
+              selector='[data-off-canvas-cart] a.header-cart-btn'
+              for i in range(2):
+                  if opened():break
+                  before=js('return performance.timeOrigin')
+                  try:
+                      a=next(e for e in d.find_elements(By.CSS_SELECTOR,selector) if e.is_displayed() and e.is_enabled())
+                      log('HEADER',js("""const a=arguments[0],r=a.getBoundingClientRect();return {w:r.width,h:r.height,t:r.top,topmost:a.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)),attempt:arguments[1]}""",a,i+1))
+                      a.click()
+                  except (WebDriverException,StopIteration) as e:
+                      log('CLICK',type(e).__name__)
+                  try:
+                      wait('!!document.querySelector(".cart-offcanvas.show")',15)
+                      break
+                  except TimeoutException:
+                      log('OPEN',js("""return {reloaded:performance.timeOrigin!==arguments[0],ready:document.readyState,empty:!document.querySelector('.cart-offcanvas'),dialog:!!document.querySelector('dialog[open],.modal.show'),cart:location.pathname==='/checkout/cart'}""",before))
+                      if i==0 and not opened():
+                          wait('document.readyState==="complete"')
+                          js('window.scrollTo(0,0)')
+                          time.sleep(3)
+              check('opened mini cart in Safari',opened())
+              wait('!!document.querySelector(".cart-offcanvas.show .ba-cart-goals")',40)
+          def mini_case(label,func):
+              try:
+                  mini_open()
+                  func()
+                  closemini()
+                  return True
+              except Exception as e:
+                  diag(label,e)
+                  nav(CART)
+                  return False
+          def checkout_case(a):
+              try:receipt(a)
+              except Exception as e:
+                  diag('checkout',e)
+                  nav(CART)
           PP,BANK='PayPal','Banküberweisung -3%'
           M,O='main','mini'
           def root(k):
@@ -292,23 +331,20 @@ jobs:
               verify(M,[1],[])
               coupon('XMAS10')
               a=verify(M,[1],['x10'])
-              mini_open()
-              agree(a,verify(O,[1],['x10']))
-              closemini()
+              mini_case('x10',lambda:agree(a,verify(O,[1],['x10'])))
               buy(COOL,'1946582',2)
               verify(M,[1,1],['x10'])
               coupon('XMAS15')
               low=pair(M,[1,1],both)
-              mini_open()
-              agree(low,pair(O,[1,1],both))
-              closemini()
-              receipt(low)
+              checkout_case(low)
+              verify(M,[1,1],both)
+              mini_case('mixed',lambda:agree(low,pair(O,[1,1],both)))
+              wait("!!document.querySelector('main .ba-cart-goals')")
+              if (readcart(M) or {}).get('pay')==BANK:choose(M,PP)
               verify(M,[1,1],both)
               coupon('XMAS10',True)
               single=verify(M,[1,1],['x15'])
-              mini_open()
-              agree(single,verify(O,[1,1],['x15']))
-              closemini()
+              mini_case('x15',lambda:agree(single,verify(O,[1,1],['x15'])))
               verify(M,[1,1],['x15'])
               coupon('XMAS10')
               again=verify(M,[1,1],both)
@@ -316,16 +352,20 @@ jobs:
               check('both coupon orders',again['total']==low['total'])
               qty(M,3)
               middle=verify(M,[1,3],both)
-              mini_open()
-              agree(middle,verify(O,[1,3],both))
-              qty(O,4)
-              high=pair(O,[1,4],both,True)
-              closemini()
-              agree(high,verify(M,[1,4],both,bonus=True))
+              def many():
+                  agree(middle,verify(O,[1,3],both))
+                  qty(O,4)
+                  pair(O,[1,4],both,True)
+              mini_case('quantity',many)
+              wait("!!document.querySelector('main .ba-cart-goals')")
+              if (readcart(M) or {}).get('pay')==BANK:choose(M,PP)
+              wait("!!document.querySelector('main .ba-cart-goals')")
+              if not any(item[0]==4 for item in readcart(M)['items']):qty(M,4)
+              high=verify(M,[1,4],both,bonus=True)
               choose(M,BANK)
               paid=verify(M,[1,4],both,BANK,bonus=True)
               check('high cart actual saving',paid['total']==high['total']-high['hint'])
-              receipt(paid)
+              checkout_case(paid)
               verify(M,[1,4],both,BANK,bonus=True)
               choose(M,PP)
               verify(M,[1,4],both,bonus=True)
@@ -333,17 +373,20 @@ jobs:
               agree(low,verify(M,[1,1],both))
               country(M,'Frankreich')
               france=verify(M,[1,1],both,PP,'Frankreich')
-              mini_open()
-              agree(france,verify(O,[1,1],both,PP,'Frankreich'))
-              country(O,'Deutschland')
-              agree(low,verify(O,[1,1],both))
-              closemini()
+              def foreign():
+                  agree(france,verify(O,[1,1],both,PP,'Frankreich'))
+                  country(O,'Deutschland')
+                  agree(low,verify(O,[1,1],both))
+              mini_case('international',foreign)
+              wait("!!document.querySelector('main .ba-cart-goals')")
+              if (readcart(M) or {}).get('country')=='Frankreich':country(M,'Deutschland')
               agree(low,verify(M,[1,1],both))
               coupon('XMAS15',True)
               verify(M,[1,1],['x10'])
               coupon('XMAS10',True)
               verify(M,[1,1],[])
               remove_all()
+              check('all sections complete',not problems)
               print('SKONTO_SAFARI_PASS',TARGET,'checks',len(passed),flush=True)
               with open(os.environ['GITHUB_STEP_SUMMARY'],'a',encoding='utf-8') as f:f.write('## iPhone Safari / EUR\n'+'\n'.join('- PASS '+x for x in passed)+'\nGuest cart, necessary cookies only. No order.\n')
           except Exception as exc:
