@@ -8,13 +8,19 @@ on:
         options: [both, safari, iphone]
         default: both
         required: true
+      mobile_runner:
+        description: Apple simulator host
+        type: choice
+        options: [macos-15, macos-15-intel, macos-26]
+        default: macos-15
+        required: true
 permissions:
   contents: read
 jobs:
   verify:
-    if: github.repository == 'badartshoptest/badart-browser-checks' && github.event.repository.private == false && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
+    if: github.repository == 'badartshoptest/badart-browser-checks' && github.event.repository.private == false && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && (inputs.mobile_runner == 'macos-15' || inputs.mobile_runner == 'macos-15-intel' || inputs.mobile_runner == 'macos-26') && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
     name: Safari Checkout ${{ matrix.target }}
-    runs-on: macos-15-intel
+    runs-on: ${{ matrix.target == 'iphone' && inputs.mobile_runner || 'macos-15-intel' }}
     timeout-minutes: 18
     strategy:
       max-parallel: 1
@@ -22,7 +28,7 @@ jobs:
       matrix:
         target: ${{ fromJSON(inputs.target == 'both' && '["safari","iphone"]' || inputs.target == 'safari' && '["safari"]' || '["iphone"]') }}
     concurrency:
-      group: badart-login-target-${{ matrix.target }}-macos-15-intel
+      group: badart-login-target-${{ matrix.target }}-${{ matrix.target == 'iphone' && inputs.mobile_runner || 'macos-15-intel' }}
       cancel-in-progress: false
     env:
       TARGET: ${{ matrix.target }}
@@ -270,9 +276,11 @@ jobs:
                   try:
                       d=create_driver()
                       break
-                  except WebDriverException:
+                  except WebDriverException as startup:
+                      known=('session not created','simulator','device','timeout','failed to establish','permission','remote automation','connection refused','ECONNRESET','unexpectedly exited')
+                      report('Driver startup flags',*(key for key in known if key in str(startup).lower()))
                       if attempt: raise
-                      time.sleep(8)
+                      time.sleep(15)
               caps=d.capabilities
               require(str(caps.get('browserName','')).lower()=='safari')
               if TARGET=='iphone':
@@ -314,4 +322,5 @@ jobs:
           PY
       - name: Shut down iOS simulator
         if: always() && matrix.target == 'iphone'
+        timeout-minutes: 3
         run: xcrun simctl shutdown all || true
