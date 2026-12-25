@@ -8,18 +8,18 @@ permissions:
 jobs:
   safari:
     if: github.repository == 'badartshoptest/badart-browser-checks' && github.event.repository.private == false && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && github.ref == 'refs/heads/qa/cart-payments-safari-2026-12-24'
-    name: Checkout right alignment ${{ matrix.mode }} ${{ matrix.target }}
+    name: Complete signed checkout review ${{ matrix.mode }} ${{ matrix.target }}
     strategy:
       fail-fast: false
       max-parallel: 1
       matrix:
         target: [safari]
-        mode: [guest]
+        mode: [customer]
     concurrency:
       group: badart-${{ matrix.mode == 'customer' && 'login' || 'guest-vouchers' }}-target-${{ matrix.target }}-macos-15-intel
       cancel-in-progress: false
     runs-on: macos-15-intel
-    timeout-minutes: 14
+    timeout-minutes: 28
     env:
       TARGET: ${{ matrix.target }}
       CONSENT: necessary
@@ -484,7 +484,8 @@ jobs:
                     const e=candidates.find(el=>pattern[row.key].test(el.innerText));
                     if(!e)continue;
                     const label=e.querySelector('.line-item-label'),price=e.querySelector('.line-item-total-price-value'),button=e.querySelector('.line-item-remove-button');
-                    const l=measureText(label),p=measureText(price),b=shown(button)?boxOf(button):null;
+                    if(kind==='mini'&&shown(button))button.scrollIntoView({block:'center',inline:'nearest',behavior:'instant'});
+          const l=measureText(label),p=measureText(price),b=shown(button)?boxOf(button):null;
                     const hit=b?document.elementFromPoint((b.left+b.right)/2,(b.top+b.bottom)/2):null;
                     const onScreen=b&&b.top>=0&&b.bottom<=innerHeight;
                     row.gap=l&&p?rnd(p.left-l.right):null;
@@ -671,14 +672,62 @@ jobs:
               targets.append(['bonus',False,expected['bonus'],0,True] if 'bonus' in expected else ['bonus',True,500000-eligible,eligible/5000,False])
               check(k+' threshold figures and widths',len(a['goals'])==2 and all(x[:3]==y[:3] and abs(min(x[3],99.5)-y[3])<.02 and x[4]==y[4] for x,y in zip(targets,a['goals'])))
               return a
-          def receipt_check(a):
-              try:receipt(a)
+          def final_review(a,expand=False):
+              require(at('/checkout/confirm') and not guest)
+              stage('final order review without accepting or submitting')
+              def read():
+                  return js(r"""
+                  const main=document.querySelector('main'),all=s=>[...document.querySelectorAll(s)],vis=n=>!!n&&n.getBoundingClientRect().width>0&&n.getBoundingClientRect().height>0&&getComputedStyle(n).visibility==='visible';
+                  const terms=all('.tcinn-ac-confirm-tos input[type=checkbox]'),buy=all('button').filter(b=>vis(b)&&/zahlungspflichtig bestellen/i.test(b.innerText));
+                  const sums=all('.tcinn-ac-order-total').filter(vis),totals=sums.flatMap(e=>[...e.innerText.matchAll(/([\d.]+),(\d{2})\s*€/g)].map(m=>Number(m[1].replace(/\./g,'')+m[2])));
+                  const boxes=all('details.ba-checkout-warranty'),box=boxes[0],head=box?.querySelector(':scope > summary'),pic=box?.querySelector('img.acris-warranty-label__notice'),pdf=box?.querySelector('a[download]');
+                  const widthOK=n=>vis(n)&&n.getBoundingClientRect().right<=innerWidth+1&&n.getBoundingClientRect().left>=-1;
+                  const lines=all('main .line-item-product').filter(vis),price=e=>{const m=e.querySelector('.line-item-total-price-value')?.textContent.match(/([\d.]+),(\d{2})\s*€/);return m?Number(m[1].replace(/\./g,'')+m[2]):null};
+                  const checked=all('input[name*=payment i]:checked,select[name*=payment i] option:checked');
+                  const payText=checked.map(e=>[e.textContent,...Array.from(e.labels||[]).map(l=>l.innerText),e.closest('.payment-method,.payment-method-item')?.innerText].join(' ')).join(' ');
+                  const pay=/banküberweisung|vorkasse/i.test(payText)?'transfer':/paypal/i.test(payText)?'paypal':'unresolved';
+                  return {auth:/BADART\s+Testkunde/i.test(document.body.innerText)||!!document.querySelector('a[href*="/account/logout"]'),totals,pay,products:lines.map(e=>[Number(e.querySelector('input[name=quantity]')?.value)||null,price(e)]),
+                    terms:terms.length,unchecked:terms.length>0&&terms.every(t=>!t.checked),orderButtons:buy.length,disabled:buy.length===1&&buy[0].disabled,orderFits:buy.length===1&&widthOK(buy[0]),wide:document.documentElement.scrollWidth>innerWidth+3,alerts:all('main .alert-danger,main .alert-error').filter(vis).length,
+                    warranty:boxes.length===1&&widthOK(head)&&/gesetzliche\s+gewährleistung/i.test(head.innerText)&&!head.closest('form'),open:!!box?.open,image:!!pic&&pic.complete&&pic.naturalWidth>0&&widthOK(pic),document:widthOK(pdf)&&new URL(pdf.href).origin===location.origin&&/\.pdf(\?|$)/i.test(pdf.href)}
+                  """)
+              v=read()
+              log('FINAL SCREEN',v)
+              check('signed in, correct final amount',v['auth'] and a['total'] in v['totals'])
+              check('order controls protected and fit',v['unchecked'] and v['disabled'] and v['orderFits'] and not v['wide'] and not v['alerts'])
+              check('same number of visible product lines',len(v['products'])==len(a['items']))
+              if all(p[1]!=None for p in v['products']):check('product amounts',sorted(p[1] for p in v['products'])==sorted(p[1] for p in a['items']))
+              if all(p[0]!=None for p in v['products']):check('product quantities',sorted(p[0] for p in v['products'])==sorted(p[0] for p in a['items']))
+              if v['pay']!='unresolved':check('selected payment',v['pay']==('transfer' if a['pay']==BANK else 'paypal'))
+              check('warranty summary available',v['warranty'])
+              if expand and v['warranty'] and v['unchecked'] and v['disabled'] and not v['open']:
+                  for wanted in (True,False):
+                      stage('warranty open' if wanted else 'warranty close')
+                      require(at('/checkout/confirm'))
+                      head=d.find_element(By.CSS_SELECTOR,'details.ba-checkout-warranty > summary')
+                      require(js("""const h=arguments[0];if(!h.matches('details.ba-checkout-warranty > summary')||h.closest('form')||location.pathname!='/checkout/confirm')return false;h.scrollIntoView({block:'center',behavior:'instant'});return true""",head))
+                      time.sleep(.5)
+                      require(js('const h=arguments[0],r=h.getBoundingClientRect();return h.contains(document.elementFromPoint((r.left+r.right)/2,(r.top+r.bottom)/2))',head))
+                      head.click()
+                      wait(lambda:read()['open']==wanted and (not wanted or read()['image']),12)
+                      u=read()
+                      log('WARRANTY review',[u['open'],u['image'],u['document'],u['unchecked'],u['disabled']])
+                      check('warranty state, image, PDF and totals',u['open']==wanted and (not wanted or (u['image'] and u['document'])) and u['totals']==v['totals'] and u['unchecked'] and u['disabled'] and not u['wide'])
+              require(at('/checkout/confirm'))
+          def receipt_check(a,expand=False):
+              try:
+                  try:receipt(a)
+                  except TimeoutException:
+                      require(at('/checkout/cart') or at('/checkout/confirm'))
+                      stage('one delayed confirmation - ensure same signed cart')
+                      nav(CART)
+                      require(settled(M)['total']==a['total'])
+                      receipt(a)
+                  final_review(a,expand)
               except Exception as e:
-                  print('CHECKOUT',type(e).__name__,at('/checkout/confirm'))
-                  if at('/checkout/confirm'):
-                      log('flags',js("""return {summary:!!document.querySelector('.tcinn-ac-mobile-summary'),details:!!document.querySelector('details[open].tcinn-ac-mobile-summary'),total:!!document.querySelector('.tcinn-ac-mobile-summary-grandtotal'),aside:!!document.querySelector('.checkout-aside-summary-list'),goals:!!document.querySelector('.ba-cart-goals'),alerts:!!document.querySelector('.alert-danger')}"""))
+                  print('CHECKOUT',step,type(e).__name__)
                   issues.append('checkout measurement')
               nav(CART)
+              require(settled(M)['total']==a['total'])
           def change(k,method):
               require(at('/checkout/cart') and method in [BANK,PP])
               if settled(k)['pay']!=method:choose(k,method)
@@ -742,10 +791,15 @@ jobs:
               require(sorted(x['amt'] for x in rows())==[10000,12900,149226,234365,409091])
               require(all(x['n']==1 and x['id'] and x['known'] for x in rows()) and len(set(x['id'] for x in rows()))==5)
               original=saved[2]
+              require(saved[3:]==(702225,0))
+              start=verify(M,BANK,5,both)
               mini_open()
               state=settled(O)
               require(state['de'] and state['pay']==original)
+              agree(start,verify(O,BANK,5,both))
               closemini()
+              require(snapshot()==saved)
+              receipt_check(start,True)
               require(snapshot()==saved)
               stage('check reversible product selection')
               for x in rows():
@@ -763,59 +817,37 @@ jobs:
               changed=True
               for item in originals:erase(item)
               require(len(rows())==3)
-              # Hold the original payment and codes. Reconstruct only the ambiguous receipt.
+              change(M,PP)
+              compare(3,both)
+              for key in ('x15','x10'):
+                  set_codes([key])
+                  compare(3,[key],cycle=False)
+                  set_codes(both)
+              qty(M,3)
+              compare(3,both,3,cycle=False)
               qty(M,4)
-              a=verify(M,BANK,3,both,4)
-              require(settled(M)['total']==a['total'])
-              receipt_check(a)
+              compare(3,both,4)
+              qty(M,1)
+              verify(M,PP,3,both)
           def restore():
               stage('restore isolated guest cart' if guest else 'restore customer cart')
               nav(CART)
-              if saved is None and not rows():return snapshot() is None
+              require(saved is not None and not guest)
+              wait(lambda:len(rows())>=3,35)
+              settled(M)
               if any(x['n'] in (2,3,4) and x['amt']==x['n']*149226 for x in rows()):
                   qty(M,1)
                   wait(lambda:all(x['n']==1 for x in rows()) and any(x['amt']==149226 for x in rows()))
-              if saved is not None:
-                  restore_items()
-                  set_codes([k for k,v in saved[1]])
-                  change(M,original)
-              else:
-                  require(all(x['amt'] in (12900,149226) and x['n']==1 for x in rows()))
-                  set_codes([])
-                  if original:change(M,original)
-                  settled(M,lambda a:a['pay']==original and not any(k in ('x10','x15') for k,v in a['discounts']))
-                  require(len(rows()) in (1,2) and all(x['amt'] in (12900,149226) and x['n']==1 for x in rows()))
-                  for x in rows():erase(x['id'])
-                  wait('document.readyState==="complete"')
+              restore_items()
+              set_codes([k for k,v in saved[1]])
+              change(M,original)
+              settled(M,lambda a:a['pay']==original and len(a['items'])==5)
               nav(CART)
-              wait('document.readyState==="complete" && document.fonts.status==="loaded"')
+              wait(lambda:len(rows())==5)
               final=snapshot()
-              if saved is not None and final is not None:
+              if final is not None:
                   log('RESTORE equality',{'sameProductIDs':sorted(i for i,v,n in saved[0])==sorted(i for i,v,n in final[0]),'sameQuantitiesAndItemAmounts':saved[0]==final[0],'quantities':[n for i,v,n in final[0]],'sameDiscounts':saved[1]==final[1],'promotions':[key for key,v in final[1]],'samePayment':saved[2]==final[2],'transfer':final[2]==BANK,'sameTotals':saved[3:]==final[3:]})
               return final==saved
-          def guest_test():
-              global changed,original
-              nav(CART)
-              require(snapshot() is None)
-              buy(TAP,'1271852',1)
-              original=settled(M)['pay']
-              require(original in (PP,BANK))
-              changed=True
-              change(M,PP)
-              set_codes(['x10'])
-              buy(COOL,'1946582',2)
-              set_codes(['x10','x15'])
-              a=verify(M,PP,2,['x10','x15'])
-              require(a['total']==140202)
-              try:receipt(a)
-              except TimeoutException:
-                  stage('delayed guest checkout: confirm cart before single retry')
-                  require(at('/checkout/cart') or at('/checkout/register'))
-                  nav(CART)
-                  require(settled(M)['total']==a['total'])
-                  receipt(a)
-              nav(CART)
-
           original=None
           guest=os.environ['QA_MODE']=='guest'
           try:
@@ -872,7 +904,7 @@ jobs:
               require(js("return /iPhone/.test(navigator.userAgent)&&innerWidth<510" if TARGET=='iphone' else "return /Macintosh/.test(navigator.userAgent)&&innerWidth>=900"))
               log('Viewport',js('return [innerWidth,innerHeight]'))
               consent()
-              if guest:guest_test()
+              if guest:raise RuntimeError('signed only')
               else:
                   sign_in()
                   email=password=None
