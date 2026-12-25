@@ -1,0 +1,234 @@
+name: CEA GIO97 Safari
+on:
+  push:
+    branches: [qa/gio97-safari-2026-12-25]
+    paths: [.github/workflows/gio97.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  gio97:
+    if: github.repository == 'badartshoptest/badart-browser-checks' && github.event.repository.private == false && github.ref == 'refs/heads/qa/gio97-safari-2026-12-25'
+    name: GIO97 ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [safari, iphone]
+    runs-on: macos-15-intel
+    timeout-minutes: 20
+    env:
+      TARGET: ${{ matrix.target }}
+      CONSENT: necessary
+      PYTHONUTF8: '1'
+    steps:
+      - name: Testcode lesen
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - name: Python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.13'
+      - name: Public repository package pins and mechanism tests
+        run: |
+          python -m pip install --disable-pip-version-check -r requirements.txt
+          python -m unittest -v test_mechanism
+      - name: Enable Apple Safari driver
+        run: sudo /usr/bin/safaridriver --enable
+      - name: Native iPhone Simulator (verified Intel setup)
+        if: matrix.target == 'iphone'
+        timeout-minutes: 9
+        env:
+          IOS_BACKEND: native
+        run: |
+          xcodebuild -version
+          uname -m
+          python mobile_setup.py
+      - name: GIO97 verify title and both choices
+        run: |
+          python - <<'PY'
+          """Public PDP only. No account data, no cart navigation, no screenshots."""
+          import json
+          import os
+          import statistics
+          import sys
+          import time
+          from urllib.parse import urlsplit
+          from selenium.webdriver.common.by import By
+          from selenium.common.exceptions import StaleElementReferenceException
+          from selenium.webdriver.support.ui import WebDriverWait
+          from check_shop import create_driver, TARGET, safe_text, technical_error
+
+          PDP = "https://www.badart-shop.de/cea-giotto-plus-freistehender-badewannen-eingriffmischer-mit-stabhandbrause-hoehe-870mm-schlauchfarbe-schwarz-nach-ral-9004-edelstahl-satiniert-gio97bks"
+          report={"navigation_diagnostics":[]}
+          def same_page(url):
+              a, b = urlsplit(url), urlsplit(PDP)
+              return (a.scheme, a.netloc, a.path) == (b.scheme, b.netloc, b.path)
+
+          def require(condition, label):
+              if not condition: raise AssertionError(label)
+
+          def only_necessary(driver, initial):
+              # Verified against actual native iPhone Safari on the same shop:
+              # open the consent settings, confirm only the required group is
+              # enabled, then activate the uniquely labeled necessary-only control
+              # atomically in the DOM. Native WebDriver element.click timed out.
+              labels=["Nur erforderliche Cookies","Nur notwendige Cookies","Nur technisch notwendige Cookies"]
+              visible_buttons="""const visible=e=>e.getClientRects().length>0 &&
+                   getComputedStyle(e).visibility==='visible' && !e.disabled;
+                   const matching=labels=>[...document.querySelectorAll('button')].filter(e=>
+                       visible(e)&&labels.includes((e.innerText||'').trim()));"""
+              def count(labels):
+                  return driver.execute_script(visible_buttons+"return matching(arguments[0]).length;",labels)
+              def click_exact(labels):
+                  driver.execute_script(visible_buttons+"""
+                    const matches=matching(arguments[0]);
+                    if(matches.length!==1)throw Error('Cookie selection not unique');
+                    matches[0].click();
+                  """,labels)
+              wait=WebDriverWait(driver,15,ignored_exceptions=(StaleElementReferenceException,))
+              # A fresh session must positively demonstrate the required-only
+              # choice; on later page loads do not reopen settings unless the
+              # explicit necessary-only consent prompt is actually visible.
+              if not initial and count(labels)==0:
+                  report.setdefault("consent_followups",[]).append("no necessary-only prompt")
+                  return False
+              wait.until(lambda d:count(["Datenschutzeinstellungen"])==1)
+              click_exact(["Datenschutzeinstellungen"])
+              wait.until(lambda d:d.execute_script(
+                  """return document.querySelectorAll('input[aria-label^="cookie-group-switch-"]').length>=7;"""))
+              groups=driver.execute_script("""
+                  const g=[...document.querySelectorAll('input[aria-label^="cookie-group-switch-"]')];
+                  return [g.length,g.filter(b=>b.checked&&b.disabled&&b.getAttribute('aria-label')==='cookie-group-switch-funktionale').length,
+                    g.filter(b=>b.checked&&!b.disabled).length,g.filter(b=>b.checked).length];
+              """)
+              report.setdefault("necessary_cookie_groups",[]).append(groups)
+              require(groups==[7,1,0,1],"Unexpected consent groups or enabled optional cookies")
+              wait.until(lambda d:count(labels)==1)
+              click_exact(labels)
+              time.sleep(1.2)
+              wait.until(lambda d:count(labels)==0)
+              return True
+
+          def native_iphone():
+              # Apple's WebDriver is sufficient for web content. No Appium or WDA
+              # competes for the simulator. Only retry initialization, before
+              # touching the shop; never retry failed storefront assertions.
+              import subprocess
+              from pathlib import Path
+              from selenium import webdriver
+              from selenium.webdriver.safari.service import Service
+              caps=json.loads(Path("mobile-capabilities.json").read_text())
+              udid=caps["appium:udid"]
+              report["requested_simulator"]={k:caps[k] for k in ("appium:deviceName","appium:platformVersion")}
+              report["startup_attempts"]=[]
+              for attempt in range(1,3):
+                  service=Service()
+                  driver=None
+                  try:
+                      options=webdriver.SafariOptions()
+                      options.set_capability("platformName","iOS")
+                      options.set_capability("safari:useSimulator",True)
+                      options.set_capability("safari:deviceUDID",udid)
+                      options.set_capability("safari:deviceName",caps["appium:deviceName"])
+                      options.set_capability("safari:platformVersion",caps["appium:platformVersion"])
+                      driver=webdriver.Safari(options=options, service=service)
+                      driver.set_script_timeout(8)
+                      require(str(driver.capabilities.get("platformName","")).casefold()=="ios","Not iOS")
+                      require(str(driver.capabilities.get("browserName","")).casefold()=="safari","Not Safari")
+                      require("iPhone" in driver.execute_script("return navigator.userAgent"),"Not native iPhone Safari")
+                      report["startup_attempts"].append({"attempt":attempt,"status":"PASS"})
+                      print("Native iPhone Safari WebDriver connected before shop navigation", flush=True)
+                      return driver
+                  except Exception as exc:
+                      detail={"attempt":attempt,"status":"BLOCKED","type":type(exc).__name__,"detail":technical_error(exc)}
+                      report["startup_attempts"].append(detail)
+                      print("Native Safari startup diagnostic:", json.dumps(detail), flush=True)
+                      if driver is not None:
+                          try: driver.quit()
+                          except Exception: pass
+                      else:
+                          try: service.stop()
+                          except Exception: pass
+                      if attempt==2:
+                          raise
+                      # Disposable runner only. Reset just the selected simulator.
+                      subprocess.run(["xcrun","simctl","shutdown",udid], check=True, timeout=90)
+                      subprocess.run(["xcrun","simctl","boot",udid], check=True, timeout=120)
+                      subprocess.run(["xcrun","simctl","bootstatus",udid,"-b"], check=True, timeout=360)
+
+          def navigate_iphone(driver, index):
+              # Apple's blocking GET can time out even after navigation starts.
+              # Initiate the same real Safari top-level navigation, then poll
+              # its new document and Navigation Timing without stopping loading.
+              probe = """
+                const n=performance.getEntriesByType('navigation')[0];
+                const p=new URL(arguments[0]);
+                return {same_product:location.origin===p.origin&&location.pathname===p.pathname,
+                  time_origin:performance.timeOrigin,ready:document.readyState,
+                  product:!!document.querySelector('.product-detail-name'),
+                  response_ms:n?Math.round(n.responseStart):null,
+                  dom_ms:n?Math.round(n.domContentLoadedEventEnd):null,
+                  load_ms:n?Math.round(n.loadEventEnd):null,
+                  resources:performance.getEntriesByType('resource').length};
+              """
+              before=driver.execute_script(probe,PDP)
+              diag={"sample":index+1,"states":[],"probe_errors":[]}
+              report["navigation_diagnostics"].append(diag)
+              start=time.monotonic()
+              driver.execute_script("""
+                const target=arguments[0];
+                setTimeout(()=>{if(location.href===target)location.reload();else location.assign(target);},100);
+                return true;
+              """,PDP)
+              last=None
+              while time.monotonic()-start<45:
+                  try:
+                      state=driver.execute_script(probe,PDP)
+                      state["new_document"]=state.pop("time_origin")!=before["time_origin"]
+                      key=(state["same_product"],state["new_document"],state["ready"],state["product"],state["response_ms"],state["dom_ms"],state["load_ms"])
+                      if key!=last:
+                          state["elapsed_ms"]=round((time.monotonic()-start)*1000)
+                          diag["states"].append(state)
+                          print("Native navigation:",json.dumps(state),flush=True)
+                          last=key
+                      if state["same_product"] and state["new_document"] and state["ready"]=="complete" and state["load_ms"] and state["load_ms"]>0:
+                          diag["status"]="complete"
+                          return
+                  except Exception as exc:
+                      name=safe_text(type(exc).__name__)
+                      if name not in diag["probe_errors"]:diag["probe_errors"].append(name)
+                  time.sleep(0.25)
+              diag["status"]="timeout"
+              print("navigation timeout")
+              raise TimeoutError("Native Safari navigation did not complete within 45 seconds")
+
+          cases=[["1685210","GIO97BKS","2.118,20€",["edelstahl satiniert","schwarz"],null],["1685209","GIO97BKPS","6.351,03€",["kupfer satiniert","schwarz"],"Kupfer satiniert"],["1685277","GIO97WPS","6.351,03€",["kupfer satiniert","weiß"],"Weiß"],["1685278","GIO97WS","2.118,20€",["edelstahl satiniert","weiß"],"Edelstahl satiniert"],["1685210","GIO97BKS","2.118,20€",["edelstahl satiniert","schwarz"],"Schwarz"]]
+          d=native_iphone() if TARGET=="iphone" else create_driver()
+          try:
+              require(d.capabilities['browserName'].lower()=='safari','Safari required')
+              print(TARGET,d.capabilities.get('browserVersion'),d.capabilities.get('platformName'),report,flush=True)
+              d.set_page_load_timeout(55)
+              if TARGET=="iphone":navigate_iphone(d,0)
+              else:
+                  d.set_window_size(1366,950)
+                  d.get(PDP)
+              require(same_page(d.current_url),'Unexpected product')
+              only_necessary(d,True)
+              for sku,code,price,colors,button in cases:
+                  if button:
+                      d.execute_script("""const b=Array.from(document.querySelectorAll('main .baGio97 button')).find(e=>e.title===arguments[0]);if(!b)throw Error('missing swatch');b.scrollIntoView({block:'center'});""",button)
+                      time.sleep(.6)
+                      d.execute_script("""const b=Array.from(document.querySelectorAll('main .baGio97 button')).find(e=>e.title===arguments[0]);const r=b.getBoundingClientRect();if(!b.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)))throw Error('covered');setTimeout(()=>b.click(),80)""",button)
+                  WebDriverWait(d,40).until(lambda x:x.execute_script("""return document.readyState==='complete' && document.querySelector('main .product-detail-manufacturer-number')?.textContent.trim()===arguments[0] && document.querySelectorAll('main .baGio97 button').length===10""",code))
+                  time.sleep(.65)
+                  s=d.execute_script("""const m=document.querySelector('main'),h=m.querySelector('h1'),c=getComputedStyle(h),bs=[...m.querySelectorAll('.baGio97 button')];return [innerWidth,document.documentElement.scrollWidth,c.fontSize,c.fontWeight,h.offsetHeight,bs.filter(b=>b.getAttribute('aria-pressed')==='true').map(b=>b.title.toLowerCase()),[...m.querySelectorAll('.product-detail-configurator-group select')].map(e=>e.selectedOptions[0].text.trim()),bs.every(b=>b.offsetWidth>=44&&b.offsetHeight>=44&&b.getBoundingClientRect().right<=innerWidth),m.innerText.includes(arguments[0]),m.innerText.split(' ').join('').replaceAll(String.fromCharCode(160),'').includes(arguments[1]),!!m.querySelector('button.btn-buy'),h.innerText.includes(arguments[2])]""",sku,price,code)
+                  print(code,s,flush=True)
+                  require(s[1]<=s[0]+1 and s[2]==('18px' if TARGET=='iphone' else '22px') and s[3]=='500' and s[4]>0 and s[5]==s[6]==colors and all(s[7:]),'GIO97 mismatch')
+              print("PASS",TARGET,flush=True)
+          finally:
+              d.quit()
+          PY
+      - name: Stop simulator
+        if: always() && matrix.target == 'iphone'
+        run: xcrun simctl shutdown all || true
