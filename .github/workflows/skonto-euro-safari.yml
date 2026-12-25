@@ -18,7 +18,7 @@ jobs:
       group: badart-cart-payment-qa-${{ matrix.target }}
       cancel-in-progress: false
     runs-on: macos-15
-    timeout-minutes: 22
+    timeout-minutes: 29
     env:
       TARGET: ${{ matrix.target }}
       CONSENT: necessary
@@ -250,12 +250,31 @@ jobs:
               check('isolated guest cart empty',js('return document.querySelectorAll("main .line-item-product.is-default").length===0'))
           try:
               stage('native Safari driver')
-              for attempt in range(2):
+              import subprocess
+              from selenium import webdriver
+              from selenium.webdriver.safari.service import Service
+              with open('mobile-capabilities.json') as infile:caps=json.load(infile)
+              udid=caps['appium:udid']
+              for attempt in range(3):
+                  service=Service()
                   try:
-                      d=create_driver()
+                      options=webdriver.SafariOptions()
+                      for key,val in {'platformName':'iOS','safari:useSimulator':True,'safari:deviceUDID':udid,'safari:deviceName':caps['appium:deviceName'],'safari:platformVersion':caps['appium:platformVersion']}.items():
+                          options.set_capability(key,val)
+                      d=webdriver.Safari(options=options, service=service)
+                      require('iPhone' in js('return navigator.userAgent'),'native iPhone')
                       break
-                  except WebDriverException:
-                      if attempt:raise
+                  except WebDriverException as e:
+                      log('STARTUP',{'attempt':attempt+1,'type':type(e).__name__,'timeout':'timed out' in str(e).lower()})
+                      try:
+                          if d is not None:d.quit()
+                          else:service.stop()
+                      except Exception:pass
+                      d=None
+                      if attempt==2:raise
+                      stage('restart selected simulator before navigating')
+                      for params in [['shutdown',udid],['boot',udid],['bootstatus',udid,'-b']]:
+                          subprocess.run(['xcrun','simctl']+params,check=True,timeout=300)
                       time.sleep(8)
               c=d.capabilities
               log('browser',{k:safe_text(c.get(k,'unknown')) for k in ('browserName','browserVersion','platformName','platformVersion')})
@@ -332,6 +351,8 @@ jobs:
               if d:
                   try:log('state',js("""return {cart:location.pathname==='/checkout/cart',checkout:location.pathname.startsWith('/checkout/'),ready:document.readyState,main:!!document.querySelector('[data-badart-payment-choice=main]'),mini:!!document.querySelector('[data-badart-payment-choice=mini]'),width:innerWidth,products:document.querySelectorAll('main .line-item-product').length}"""))
                   except Exception:pass
+              import traceback
+              print('DIAGNOSTIC',[(e.name,e.lineno) for e in traceback.extract_tb(exc.__traceback__) if e.filename=='<stdin>'],flush=True)
               raise SystemExit(1)
           finally:
               if d and phase!='cleanup guest session' and 'guest product 1 added via native cart UI' in passed:
