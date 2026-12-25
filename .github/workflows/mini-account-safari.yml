@@ -13,7 +13,7 @@ jobs:
       fail-fast: false
       max-parallel: 2
       matrix:
-        target: [iphone]
+        target: [safari]
         mode: [customer, guest]
     concurrency:
       group: badart-${{ matrix.mode == 'customer' && 'login' || 'guest-vouchers' }}-target-${{ matrix.target }}-macos-15
@@ -400,9 +400,18 @@ jobs:
                   fits:lines.length>0&&lines.every(b=>b.left>=-2&&b.right<=innerWidth+2)&&e.scrollWidth<=e.clientWidth+3,
                   width:innerWidth};
               });
+              if(kind==='checkout'&&!receipt&&innerWidth>=900){
+                const mid=b=>(b.top+b.bottom)/2;
+                for(const row of out){
+                  const e=candidates.find(el=>pattern[row.key].test(el.innerText));
+                  const label=e?.querySelector('.line-item-label'),price=e?.querySelector('.line-item-total-price-value'),button=e?.querySelector('button.line-item-remove-button');
+                  const ok=shown(label)&&shown(price)&&box(label).right<=box(price).left+1&&Math.abs(mid(box(label))-mid(box(price)))<3&&(!shown(button)||box(price).right<=box(button).left+1);
+                  row.aligned=!!ok;
+                }
+              }
               return out""",kind,expected,root(kind))
               log('PROMO ROWS '+kind,result)
-              check(kind+' visible single deduction without intermediate subtotal',bool(result) and all(t['count']==1 and t['noSubtotal'] and t['amount'] and t['fits'] for t in result))
+              check(kind+' visible single deduction without intermediate subtotal',bool(result) and all(t['count']==1 and t['noSubtotal'] and t['amount'] and t['fits'] and t.get('aligned',True) for t in result))
           def receipt(a):
               stage('customer confirm')
               js("""const a=document.querySelector('main a.begin-checkout-btn')||[...document.querySelectorAll('main a')].find(e=>e.innerText.trim()==='Zur Kasse');if(!a||new URL(a.href).origin!==location.origin||!['/checkout/confirm','/checkout/register'].includes(new URL(a.href).pathname))throw Error('checkout');a.click()""")
@@ -671,6 +680,10 @@ jobs:
               buy(COOL,'1946582',2)
               set_codes(['x10','x15'])
               compare(2,['x10','x15'],cycle=False)
+              if TARGET=='safari':
+                  for units in (3,4):
+                      qty(M,units)
+                      compare(2,['x10','x15'],units,cycle=False)
           original=None
           guest=os.environ['QA_MODE']=='guest'
           try:
@@ -684,39 +697,48 @@ jobs:
               import subprocess
               from selenium import webdriver
               from selenium.webdriver.safari.service import Service
-              with open('mobile-capabilities.json') as infile:caps=json.load(infile)
-              udid=caps['appium:udid']
-              for attempt in range(3):
-                  service=Service()
-                  try:
-                      options=webdriver.SafariOptions()
-                      for key,val in {'platformName':'iOS','safari:useSimulator':True,'safari:deviceUDID':udid,'safari:deviceName':caps['appium:deviceName'],'safari:platformVersion':caps['appium:platformVersion']}.items():
-                          options.set_capability(key,val)
-                      d=webdriver.Safari(options=options, service=service)
-                      require('iPhone' in js('return navigator.userAgent'),'native iPhone')
-                      break
-                  except WebDriverException as e:
-                      log('STARTUP',{'attempt':attempt+1,'type':type(e).__name__,'timeout':'timed out' in str(e).lower()})
+              if TARGET=='safari':
+                  stage('native desktop Safari on macOS')
+                  d=create_driver()
+              else:
+                  with open('mobile-capabilities.json') as infile:caps=json.load(infile)
+                  udid=caps['appium:udid']
+                  for attempt in range(3):
+                      service=Service()
                       try:
-                          if d is not None:d.quit()
-                          else:service.stop()
-                      except Exception:pass
-                      d=None
-                      if attempt==2:raise
-                      stage('restart selected simulator before navigating')
-                      for params in [['shutdown',udid],['boot',udid],['bootstatus',udid,'-b']]:
-                          subprocess.run(['xcrun','simctl']+params,check=True,timeout=300)
-                      time.sleep(8)
+                          options=webdriver.SafariOptions()
+                          for key,val in {'platformName':'iOS','safari:useSimulator':True,'safari:deviceUDID':udid,'safari:deviceName':caps['appium:deviceName'],'safari:platformVersion':caps['appium:platformVersion']}.items():
+                              options.set_capability(key,val)
+                          d=webdriver.Safari(options=options, service=service)
+                          require('iPhone' in js('return navigator.userAgent'),'native iPhone')
+                          break
+                      except WebDriverException as e:
+                          log('STARTUP',{'attempt':attempt+1,'type':type(e).__name__,'timeout':'timed out' in str(e).lower()})
+                          try:
+                              if d is not None:d.quit()
+                              else:service.stop()
+                          except Exception:pass
+                          d=None
+                          if attempt==2:raise
+                          stage('restart selected simulator before navigating')
+                          for params in [['shutdown',udid],['boot',udid],['bootstatus',udid,'-b']]:
+                              subprocess.run(['xcrun','simctl']+params,check=True,timeout=300)
+                          time.sleep(8)
               c=d.capabilities
               log('browser',{k:safe_text(c.get(k,'unknown')) for k in ('browserName','browserVersion','platformName','platformVersion')})
               check('native Safari browser',c.get('browserName','').lower()=='safari')
               if TARGET=='iphone':check('native iOS simulator',str(c.get('platformName','')).lower()=='ios')
-              else:d.set_window_size(1366,950)
+              else:
+                  d.set_window_size(1366,950)
+                  import platform
+                  require(platform.system()=='Darwin' and c.get('browserName','').lower()=='safari')
+                  log('macOS',platform.mac_ver()[0])
               d.set_script_timeout(8)
               d.set_page_load_timeout(65)
               stage('secure shop')
               go('/account/login')
               require(js("return /iPhone/.test(navigator.userAgent)&&innerWidth<510" if TARGET=='iphone' else "return /Macintosh/.test(navigator.userAgent)&&innerWidth>=900"))
+              log('Viewport',js('return [innerWidth,innerHeight]'))
               consent()
               if guest:guest_test()
               else:
@@ -743,5 +765,5 @@ jobs:
           report('GUEST_CART_SAFARI_PASS' if guest else 'SIGNED_CART_SAFARI_PASS')
           PY
       - name: Stop simulator
-        if: always()
+        if: always() && matrix.target == 'iphone'
         run: xcrun simctl shutdown all || true
