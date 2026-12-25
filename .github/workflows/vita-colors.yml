@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [safari]
+        target: [iphone]
     runs-on: macos-26
     timeout-minutes: 18
     env:
