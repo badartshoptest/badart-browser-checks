@@ -59,10 +59,15 @@ jobs:
           udid=caps['appium:udid']
           developer=subprocess.check_output(['xcode-select','-p'],text=True).strip()
           sim=Path(developer)/'Applications'/'Simulator.app'
-          subprocess.run(['open','-a',str(sim),'--args','-CurrentDeviceUDID',udid],check=True,timeout=40)
-          time.sleep(8)
-          subprocess.run(['xcrun','simctl','bootstatus',udid,'-b'],check=True,timeout=90)
-          print('iOS simulator window requested for the selected phone')
+          # simctl has already confirmed boot. The macOS launcher may block even when the device is ready.
+          try:
+              ui=subprocess.Popen(['open','-a',str(sim),'--args','-CurrentDeviceUDID',udid],
+                                  stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
+                                  start_new_session=True)
+              time.sleep(14)
+              print('Simulator UI launch status:',ui.poll() if ui.poll() is not None else 'pending')
+          except OSError:
+              print('No separate simulator window. Native tap proof is still required.')
           PY
       - name: Check existing test cart and disclosure only
         env:
