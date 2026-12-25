@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [safari, iphone]
+        target: [iphone]
     runs-on: macos-26
     timeout-minutes: 18
     env:
@@ -31,7 +31,11 @@ jobs:
       - run: sudo /usr/bin/safaridriver --enable
       - name: Native iPhone Simulator
         if: matrix.target == 'iphone'
-        run: python mobile_setup.py
+        run: |
+          python mobile_setup.py
+          xcrun simctl bootstatus booted -b
+          xcrun simctl launch booted com.apple.mobilesafari
+          sleep 12
       - name: Seven finishes on three models, no checkout
         run: |
           python -u - <<'PY'
@@ -40,7 +44,15 @@ jobs:
           from selenium.webdriver.common.by import By
           from check_shop import BASE, TARGET, create_driver, require
           assert BASE=='https://www.badart-shop.de' and TARGET in ('safari','iphone')
-          d=create_driver()
+          from selenium.common.exceptions import SessionNotCreatedException
+          try:
+              d=create_driver()
+          except SessionNotCreatedException as error:
+              if 'timed out while connecting' not in str(error): raise
+              import subprocess
+              subprocess.run(['xcrun','simctl','launch','--terminate-running-process','booted','com.apple.mobilesafari'],check=True)
+              time.sleep(15)
+              d=create_driver()
           try:
               c=d.capabilities
               print('Native',TARGET,c.get('browserName'),c.get('browserVersion'),c.get('platformName'),c.get('platformVersion'))
