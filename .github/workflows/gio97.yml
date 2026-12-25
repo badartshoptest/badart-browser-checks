@@ -203,7 +203,7 @@ jobs:
               print("navigation timeout")
               raise TimeoutError("Native Safari navigation did not complete within 45 seconds")
 
-          cases=[["1685210","GIO97BKS","2.118,20€",["edelstahl satiniert","schwarz"],null],["1685209","GIO97BKPS","6.351,03€",["kupfer satiniert","schwarz"],"Kupfer satiniert"],["1685277","GIO97WPS","6.351,03€",["kupfer satiniert","weiß"],"Weiß"],["1685278","GIO97WS","2.118,20€",["edelstahl satiniert","weiß"],"Edelstahl satiniert"],["1685210","GIO97BKS","2.118,20€",["edelstahl satiniert","schwarz"],"Schwarz"]]
+          cases=[["1685210","GIO97BKS","2.118,20€",["edelstahl satiniert","schwarz"],None],["1685209","GIO97BKPS","6.351,03€",["kupfer satiniert","schwarz"],"Kupfer satiniert"],["1685277","GIO97WPS","6.351,03€",["kupfer satiniert","weiß"],"Weiß"],["1685278","GIO97WS","2.118,20€",["edelstahl satiniert","weiß"],"Edelstahl satiniert"],["1685210","GIO97BKS","2.118,20€",["edelstahl satiniert","schwarz"],"Schwarz"]]
           d=native_iphone() if TARGET=="iphone" else create_driver()
           try:
               require(d.capabilities['browserName'].lower()=='safari','Safari required')
