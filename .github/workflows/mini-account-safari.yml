@@ -596,7 +596,10 @@ jobs:
               for code,key in [('XMAS10','x10'),('XMAS15','x15')]:
                   if (key in dict(wait(lambda:readcart(M))['discounts']))!=(key in wanted):
                       coupon(code,key not in wanted)
-                      wait(lambda:readcart(M) and (key in dict(readcart(M)['discounts']))==(key in wanted))
+                      def applied():
+                          current=readcart(M)
+                          return current and (key in dict(current['discounts']))==(key in wanted)
+                      wait(applied)
 
           def test():
               global saved,changed,original
