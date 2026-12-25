@@ -381,9 +381,9 @@ jobs:
           def inspect_rows(kind,expected):
               result=js(r"""
               const [kind,expected,scope]=arguments;
-              const receipt=kind==='checkout', base=document.querySelector(receipt?'main details[open].tcinn-ac-mobile-summary':scope);
+              const receipt=kind==='checkout'&&!!document.querySelector('main details[open].tcinn-ac-mobile-summary'), base=document.querySelector(receipt?'main details[open].tcinn-ac-mobile-summary':kind==='checkout'?'main':scope);
               const box=e=>e.getBoundingClientRect(), shown=e=>e&&box(e).width>0&&box(e).height>0&&getComputedStyle(e).visibility==='visible';
-              const pattern={x10:/Missoni/i,x15:/Scaletta/i,bonus:/5\s*%\s*Rabatt/i,bank:/Skonto/i};
+              const pattern={x10:/10\s*%\s*auf ausgewählte Artikel von Missoni/i,x15:/15\s*%\s*auf ausgewählte Scaletta/i,bonus:/5\s*%\s*Rabatt/i,bank:/Skonto/i};
               const candidates=[...base.querySelectorAll(receipt?'*':'.line-item-promotion')].filter(e=>shown(e)&&!e.closest('.tcinn-ac-mobile-summary-totals')&&!e.querySelector('.tcinn-ac-mobile-summary-totals'));
               const out=expected.map(([key,cents])=>{
                 const has=e=>pattern[key]?.test(e.innerText)&&/€/.test(e.innerText);
@@ -416,6 +416,8 @@ jobs:
                   const sign=e=>/Skonto/i.test(t(e))?'bank':/Scaletta/i.test(t(e))?'x15':/Missoni/i.test(t(e))?'x10':/^5\s*% Rabatt/.test(t(e))?'bonus':'other';
                   const list=all.filter(e=>e.classList.contains('tcinn-ac-summary-discount')),ship=all.find(e=>t(e).startsWith('Versandkosten')),total=root.querySelector('dd.checkout-aside-summary-total');
                   return {total:money(total),ship:money(ship?.nextElementSibling),discounts:list.map(e=>[sign(e),money(e.nextElementSibling)]),free:!!root.querySelector('.ba-delivery-free'),skin:getComputedStyle(root.closest('.checkout-aside-summary-list-container')).backgroundColor==='rgb(252, 251, 249)'&&list.every(e=>getComputedStyle(e).color==='rgb(33, 92, 58)'),visible:[...list,ship,total].every(e=>e&&e.getBoundingClientRect().width>0&&e.getBoundingClientRect().right<=innerWidth+2&&e.scrollWidth<=e.clientWidth+3&&getComputedStyle(e).visibility==='visible'),goals:document.querySelectorAll('main .ba-cart-goals,main [data-badart-payment-hint],main [data-badart-checkout-payment-hint]').length}""")
+                  require(at(checkout_path))
+                  inspect_rows('checkout',a['discounts'])
                   log('RECEIPT cents',r)
                   check('confirmed checkout skin and actual benefits',r['skin'] and r['visible'] and not r['goals'] and r['free']==(a['ship']==0) and r['total']==a['total'] and r['ship']==a['ship'] and sorted(r['discounts'])==sorted(a['discounts']))
                   return
@@ -430,7 +432,7 @@ jobs:
               return {skin:getComputedStyle(root.querySelector('.tcinn-ac-mobile-summary-totals')).backgroundColor==='rgb(252, 251, 249)'&&list.every(e=>getComputedStyle(e).color==='rgb(33, 92, 58)'),goals:m.querySelectorAll('.ba-cart-goals,.ba-goal-track,[data-badart-payment-hint],[data-badart-checkout-payment-hint]').length,
               total:money(root.querySelector('.tcinn-ac-mobile-summary-grandtotal')),ship:money(ship),free:!!m.querySelector('.ba-delivery-free'),
               discounts:list.map(e=>[sign(e),money(e.lastElementChild)]),visible:[...list,ship,root.querySelector('.tcinn-ac-mobile-summary-grandtotal')].every(e=>e&&e.getBoundingClientRect().width>0&&e.getBoundingClientRect().right<=innerWidth+2&&e.scrollWidth<=e.clientWidth+3&&getComputedStyle(e).visibility==='visible'),
-              prompts:/bis zum (kostenlosen Versand|5%-Rabatt)|sparen mit Banküberweisung/.test(t(root))}""")
+              prompts:/bis zum kostenlosen Versand|bis zu 5% Rabatt|sparen mit Banküberweisung/.test(t(root))}""")
               require(at(checkout_path))
               inspect_rows('checkout',a['discounts'])
               check('checkout terms untouched',js("""return !document.querySelector('.tcinn-ac-confirm-tos input[type=checkbox]:checked')"""))
@@ -490,6 +492,13 @@ jobs:
               if eligible>=500000:expected['bonus']=(g*5+50)//100
               if pay==BANK:expected['bank']=(g*3+50)//100
               check(k+' exact coupon allocation',sorted(a['discounts'])==sorted([list(x) for x in expected.items()]))
+              note=js(r"""const items=[...document.querySelectorAll(arguments[0]+' .ba-goal')];return items.map(e=>e.innerText.replace(/\s+/g,' ').trim())""",root(k))
+              log('BENEFITS '+k,note)
+              if 'bonus' in expected:
+                  check(k+' earned discount replaces savings note',len(note)==2 and '5% Bestellwertrabatt' in note[1] and 'mindestens' not in note[1])
+              elif eligible<500000:
+                  rest=f'{(500000-eligible)/100:,.2f}'.translate(str.maketrans('.,',',.'))
+                  check(k+' new savings wording',len(note)==2 and note[1]==f'Noch {rest} € bis zu 5% Rabatt Sie sparen dann mindestens 250 €.')
               check(k+' DE shipping',a['ship']==(0 if g>=200000 else 1750))
               targets=[['ship',True,200000-g,g/2000,False] if g<200000 else ['ship',False,None,0,True]]
               targets.append(['bonus',False,expected['bonus'],0,True] if 'bonus' in expected else ['bonus',True,500000-eligible,eligible/5000,False])
