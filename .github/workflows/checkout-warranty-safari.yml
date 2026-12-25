@@ -18,7 +18,7 @@ jobs:
     timeout-minutes: 18
     strategy:
       max-parallel: 1
-      fail-fast: false
+      fail-fast: true
       matrix:
         target: ${{ fromJSON(inputs.target == 'both' && '["safari","iphone"]' || inputs.target == 'safari' && '["safari"]' || '["iphone"]') }}
     concurrency:
@@ -129,7 +129,7 @@ jobs:
               require(at('/account/login'))
               pwd.clear()
               pwd.send_keys(password)
-              require(js("return arguments[0].validity.valid&&arguments[1].value.length>0&&arguments[2].form===arguments[1].form",mail,pwd,submit))
+              require(js("return arguments[0].validity.valid&&arguments[0].value.length===arguments[3]&&arguments[1].value.length===arguments[4]&&arguments[2].form===arguments[1].form",mail,pwd,submit,len(email.encode('utf-16-le'))//2,len(password.encode('utf-16-le'))//2))
               stage('login once')
               js("arguments[0].scrollIntoView({block:'center',behavior:'instant'})",submit)
               time.sleep(.8)
