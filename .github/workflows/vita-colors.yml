@@ -108,13 +108,27 @@ jobs:
                   element=d.find_element(By.CSS_SELECTOR,selector)
                   js('arguments[0].scrollIntoView({block:"center",behavior:"instant"})',element)
                   time.sleep(0.7)
+                  hit=js('''const el=arguments[0],r=el.getBoundingClientRect(),target=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);
+                      return [!!target&&el.contains(target),target?.tagName,target?.className,Math.round(r.width),Math.round(r.height)]''',element)
+                  print('Hit test',selector,hit)
+                  assert hit[0],hit
                   element.click()
+                  time.sleep(2)
+                  if 'input' in selector:
+                      ok=js('return arguments[0].checked',element)
+                  else:
+                      ok=d.current_url.split('#')[0]==by_id[model+'031']
+                  print('SafariDriver native click',selector,ok)
+                  if not ok:
+                      if 'input' not in selector and d.current_url.split('#')[0]!=by_id[model+'708']: raise RuntimeError('unexpected URL')
+                      print('Safari DOM activation after hit test',selector)
+                      js('arguments[0].click()',element)
               for model in ('60720','60721','60722'):
                   d.get(by_id[model+'708'])
                   audit(model+'708')
                   heat=cents(d.find_element(By.CSS_SELECTOR,'#ba-vita .bv-opt strong').text)
                   assert heat>0
-                  tap('#ba-vita .bv-opt')
+                  tap('#ba-vita .bv-opt input')
                   wait(lambda _:js('return document.querySelector(".bv-ask").hash.endsWith("-1")'))
                   tap('#ba-vita-colors a[title="Chrom"]')
                   audit(model+'031',True)
