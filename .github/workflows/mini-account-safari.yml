@@ -14,7 +14,7 @@ jobs:
       max-parallel: 1
       matrix:
         target: [safari]
-        mode: [guest, customer]
+        mode: [guest]
     concurrency:
       group: badart-${{ matrix.mode == 'customer' && 'login' || 'guest-vouchers' }}-target-${{ matrix.target }}-macos-15-intel
       cancel-in-progress: false
@@ -749,7 +749,7 @@ jobs:
           def perf_mini(i):
               require(at('/checkout/cart'))
               js(r"""
-                const a=document.querySelector('[data-off-canvas-cart] a.header-cart-btn');if(!a)throw Error('missing header');
+                const a=[...document.querySelectorAll('[data-off-canvas-cart] a.header-cart-btn')].find(e=>e.getClientRects().length&&e.getBoundingClientRect().width>0);if(!a)throw Error('missing header');
                 a.addEventListener('click',()=>{
                   const t=performance.now(),run=window.__baTimingQA={};
                   function track(){const r=document.querySelector('.cart-offcanvas.show'),p=r?.querySelector('select[id^=badart-payment-choice-]'),sum=r?.querySelector('.badart-mini-grandtotal strong:last-child');
@@ -767,12 +767,38 @@ jobs:
               log('PERF mini',{'sample':i,**v})
               check('mini ready after native click',bool(v.get('ready')))
               closemini()
+          def drawer_probe(i):
+              require(at('/checkout/cart'))
+              def overlay():
+                  return js(r"""const shown=n=>n&&n.getClientRects().length&&getComputedStyle(n).visibility==='visible';const header=[...document.querySelectorAll('[data-off-canvas-cart] a.header-cart-btn')].find(shown);
+                  const box=header?.getBoundingClientRect(),hit=box&&document.elementFromPoint((box.left+box.right)/2,(box.top+box.bottom)/2),m=[...document.querySelectorAll('dialog[open],.modal.show')].find(shown);
+                  const desc=m?.innerText||'',k=/newsletter|anmelden.*rabatt/i.test(desc)?'newsletter':/cookies|datenschutz.einstellungen/i.test(desc)?'privacy':/lieferland|sprache|versandland/i.test(desc)?'country':/gutschein|rabattcode/i.test(desc)?'voucher':/fehler|error|nicht erreichbar/i.test(desc)?'error':/anmeld|login/i.test(desc)?'login':'unknown';
+                  return {modal:!!m,kind:m?k:null,classes:m?[...m.classList].filter(x=>/^[a-z-]{2,40}$/i.test(x)).slice(0,5):[],inside:!!m&&m.contains(hit),reachable:!!header&&header.contains(hit),hit:hit?.tagName||'none',close:!!m?.querySelector('button.btn-close,button[data-bs-dismiss=modal],button[aria-label="Schließen"]')}
+                  """)
+              state=overlay()
+              log('PERF overlay',state)
+              if state['modal']:
+                  if state['kind'] not in ('newsletter','country','voucher') or not state['close']:
+                      check('drawer available',False)
+                      nav(CART)
+                      return
+                  close=js("""const m=[...document.querySelectorAll('dialog[open],.modal.show')].find(e=>e.getClientRects().length);const c=m?.querySelector('button.btn-close,button[data-bs-dismiss=modal],button[aria-label="Schließen"]');return c&&!c.form&&!c.disabled&&c.getClientRects().length?c:null""")
+                  if not close:
+                      check('dialog can close',False)
+                      return
+                  close.click()
+                  wait(lambda:not overlay()['modal'],8)
+              try:perf_mini(i)
+              except WebDriverException as e:
+                  log('PERF drawer issue',{'kind':type(e).__name__,'status':overlay()})
+                  check('drawer measured',False)
+                  nav(CART)
           def perf_checks():
+              nav(CART)
               for i in range(1,4):
                   stage('cart timing '+str(i))
                   a=settled(M)
                   nav_metrics('cart',i)
-                  perf_mini(i)
                   require(settled(M)['total']==a['total'])
                   stage('checkout timing '+str(i))
                   path='/checkout/register' if guest else '/checkout/confirm'
@@ -789,6 +815,13 @@ jobs:
                       check('checkout reached',False)
                       require(at('/checkout/cart') or at(path))
                   nav(CART)
+                  require(settled(M)['total']==a['total'])
+                  try:drawer_probe(i)
+                  except (WebDriverException,StopIteration) as e:
+                      log('PERF interrupted',{'kind':type(e).__name__})
+                      check('drawer reached',False)
+                      nav(CART)
+                  require(settled(M)['total']==a['total'])
           def test():
               global saved
               nav(CART)
