@@ -1,0 +1,255 @@
+name: BADART Safari - Gewaehrleistung im Checkout
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Safari auf Standard-Mac oder im nativen iOS-Simulator
+        type: choice
+        options: [both, safari, iphone]
+        default: both
+        required: true
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'badartshoptest/badart-browser-checks' && github.event.repository.private == false && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
+    name: Safari Checkout ${{ matrix.target }}
+    runs-on: macos-15-intel
+    timeout-minutes: 18
+    strategy:
+      max-parallel: 1
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(inputs.target == 'both' && '["safari","iphone"]' || inputs.target == 'safari' && '["safari"]' || '["iphone"]') }}
+    concurrency:
+      group: badart-login-target-${{ matrix.target }}-macos-15-intel
+      cancel-in-progress: false
+    env:
+      TARGET: ${{ matrix.target }}
+      IOS_BACKEND: native
+      CONSENT: necessary
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: f4e188012174d25121ee1f9ed69cd89579e8ca4c
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.13'
+      - name: Pinned browser drivers and self checks
+        run: |
+          python -m pip install --disable-pip-version-check -r requirements.txt
+          python -m unittest -q test_mechanism test_login
+          sudo /usr/bin/safaridriver --enable
+      - name: Native iOS simulator
+        if: matrix.target == 'iphone'
+        run: python mobile_setup.py
+      - name: Check existing test cart and disclosure only
+        env:
+          SHOP_TEST_EMAIL: ${{ secrets.SHOP_TEST_EMAIL }}
+          SHOP_TEST_PASSWORD: ${{ secrets.SHOP_TEST_PASSWORD }}
+        run: |
+          python -u - <<'PY'
+          import os, time, re
+          from urllib.parse import urlsplit
+          from selenium.webdriver.common.by import By
+          from selenium.webdriver.support.ui import WebDriverWait
+          from selenium.common.exceptions import WebDriverException, StaleElementReferenceException, TimeoutException
+          from check_shop import BASE, TARGET, create_driver
+          from check_login import login_state
+          from pathlib import Path
+          
+          email = os.environ.pop('SHOP_TEST_EMAIL', '')
+          password = os.environ.pop('SHOP_TEST_PASSWORD', '')
+          d = None
+          step = 'setup'
+          def report(*bits):
+              text = ' '.join(map(str, bits))
+              print(text, flush=True)
+              with Path(os.environ['GITHUB_STEP_SUMMARY']).open('a', encoding='utf-8') as out:
+                  out.write(text + '\n\n')
+          def stage(label):
+              global step
+              step = label
+              print('STEP', label, flush=True)
+          def require(value):
+              if not value:
+                  raise RuntimeError('check failed')
+          def js(script, *args):
+              return d.execute_script(script, *args)
+          def wait(fn, seconds=38):
+              return WebDriverWait(d,seconds,.35,ignored_exceptions=(StaleElementReferenceException,)).until(lambda _:fn())
+          def at(path):
+              u = urlsplit(d.current_url)
+              return u.scheme == 'https' and u.netloc == 'www.badart-shop.de' and u.path.rstrip('/') == path
+          def go(path):
+              require(path in ('/account/login','/checkout/confirm'))
+              try:
+                  d.get(BASE+path)
+              except TimeoutException:
+                  require(at(path))
+              wait(lambda: js('return document.readyState!=="loading"&&!!document.body'))
+              if at('/checkout/cart'):
+                  stage('no persisted basket in this Safari session')
+              if at('/checkout/register'):
+                  stage('checkout requires sign-in again')
+              require(at(path))
+              require(not js("return /403 forbidden|checking your browser|verify you are human|access denied/i.test(document.title+' '+document.body.innerText)"))
+          def consent():
+              stage('necessary cookies only')
+              def find(names):
+                  return js("return [...document.querySelectorAll('button,a.btn')].find(x=>x.getClientRects().length&&arguments[0].includes(x.innerText.trim()))||null",names)
+              choices=['Nur erforderliche Cookies','Nur notwendige','Nur technisch notwendige','Nur technisch notwendige Cookies','Ablehnen']
+              link=wait(lambda:find(choices+['Datenschutzeinstellungen']))
+              if link.text.strip()=='Datenschutzeinstellungen':
+                  js("arguments[0].click()",link)
+                  link=wait(lambda:find(choices))
+              require(at('/account/login'))
+              js("arguments[0].click()", link)
+              wait(lambda:not find(choices+['Datenschutzeinstellungen']))
+              report('PASS necessary cookies only')
+          def sign_in():
+              stage('login controls')
+              require(at('/account/login'))
+              def visible(selector):
+                  return next((e for e in d.find_elements(By.CSS_SELECTOR,selector) if e.is_displayed()),None)
+              mail=wait(lambda:visible('#loginMail'))
+              pwd=wait(lambda:visible('#loginPassword'))
+              submit=js("""
+                  const f=arguments[0].form;
+                  if(!f || f!==arguments[1].form || f.method!=='post' || new URL(f.action).origin!==location.origin ||
+                     !['/account/login','/account/login/'].includes(new URL(f.action).pathname)) return null;
+                  return f.querySelector('button[type=submit]');
+              """,mail,pwd)
+              require(submit and at('/account/login'))
+              stage('test login native input')
+              mail.clear()
+              mail.send_keys(email)
+              require(at('/account/login'))
+              pwd.clear()
+              pwd.send_keys(password)
+              require(js("return arguments[0].validity.valid&&arguments[1].value.length>0&&arguments[2].form===arguments[1].form",mail,pwd,submit))
+              stage('login once')
+              js("arguments[0].scrollIntoView({block:'center',behavior:'instant'})",submit)
+              time.sleep(.8)
+              require(at('/account/login') and submit.is_displayed() and submit.is_enabled())
+              submit.click()
+              stage('authenticated test account')
+              state=wait(lambda:login_state(d))
+              if state=='rejected':
+                  stage('test login rejected - no repeat')
+              require(state=='authenticated' and at('/account'))
+              report('PASS authenticated test account on protected page')
+          
+          selector='details.ba-checkout-warranty'
+          def state():
+              return js(r"""
+                  const matches=document.querySelectorAll('details.ba-checkout-warranty'), box=matches[0];
+                  const item=box?.querySelector(':scope > summary'), pic=box?.querySelector('img.acris-warranty-label__notice');
+                  const pdf=box?.querySelector('a[download]'), tos=document.querySelector('.tcinn-ac-confirm-tos input[type=checkbox]');
+                  const place=Array.from(document.querySelectorAll('button')).find(b=>/zahlungspflichtig bestellen/i.test(b.innerText)&&b.getBoundingClientRect().width);
+                  const sum=document.querySelector('.tcinn-ac-order-total');
+                  if(!item||!pic||!pdf||!tos||!place||!sum||!sum.innerText.includes('€'))return null;
+                  const rect=n=>n.getBoundingClientRect(), h=rect(item), p=rect(pic), f=rect(pdf), r=rect(place);
+                  const inside=b=>b.width>0&&b.height>0&&b.left>=-2&&b.right<=innerWidth+2;
+                  const before=(a,b)=>!!(a.compareDocumentPosition(b)&Node.DOCUMENT_POSITION_FOLLOWING);
+                  return {single:matches.length===1&&document.querySelectorAll('.acris-warranty-central .acris-warranty-label__notice').length===1,
+                      account:/BADART\s+Testkunde/i.test(document.body.innerText),
+                      safe:!tos.checked&&place.disabled&&before(box,tos)&&before(tos,place),
+                      sum:sum.innerText, open:box.open, height:Math.round(h.height), width:innerWidth,
+                      ok:inside(h)&&inside(r)&&h.height>=42&&h.height<90&&item.scrollWidth<=item.clientWidth+3&&
+                        /gesetzliche\s+gewährleistung/i.test(item.textContent)&&getComputedStyle(item).visibility==='visible'&&
+                        document.documentElement.scrollWidth<=innerWidth+3&&r.top>h.bottom,
+                      short:!box.open&&rect(box).height<=h.height+6&&r.top-h.top<430,
+                      visible:box.open&&pic.complete&&pic.naturalWidth>0&&inside(p)&&p.width>215&&Math.abs(p.height/p.width-1.414)<.025&&
+                        getComputedStyle(pic).visibility==='visible'&&p.top>=h.bottom-2&&inside(f)&&f.top>=p.bottom-2&&
+                        /\.pdf(\?|$)/i.test(pdf.href)&&new URL(pdf.href).origin===location.origin&&r.top>=f.bottom,
+                      imageWidth:Math.round(p.width),imageHeight:Math.round(p.height)};
+              """)
+          def check_state(wanted,initial=None):
+              stage('open layout' if wanted else 'closed layout')
+              def ok():
+                  x=state()
+                  return x if x and x['open']==wanted and x['ok'] and x['single'] and x['safe'] and (x['visible'] if wanted else x['short']) else False
+              try:
+                  x=wait(ok,20)
+              except TimeoutException:
+                  x=state()
+                  if x:
+                      report('Layout flags:',','.join(k for k in ('single','safe','ok','short','open','visible') if x[k]),'height',x['height'])
+                  raise
+              require(at('/checkout/confirm'))
+              if initial is not None:
+                  require(x['sum']==initial['sum'])
+              return x
+          def toggle(opening):
+              stage('open summary' if opening else 'close summary')
+              require(at('/checkout/confirm'))
+              heads=d.find_elements(By.CSS_SELECTOR,selector+' > summary')
+              require(len(heads)==1)
+              head=heads[0]
+              js("arguments[0].scrollIntoView({block:'center',behavior:'instant'})",head)
+              time.sleep(.8)
+              def ready():
+                  return js("""
+                      const s=arguments[0],r=s.getBoundingClientRect();
+                      const hit=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);
+                      return location.pathname==='/checkout/confirm'&&s.tagName==='SUMMARY'&&s.parentElement.open!==arguments[1]&&
+                          s.parentElement.matches('details.ba-checkout-warranty')&&!s.closest('form')&&!!hit&&s.contains(hit);
+                  """,head,opening)
+              wait(ready,10)
+              head.click()
+              wait(lambda:js("return arguments[0].parentElement.open===arguments[1]",head,opening),8)
+              time.sleep(.6)
+          try:
+              stage('protected test credentials available')
+              require(email and password and BASE=='https://www.badart-shop.de' and TARGET in ('safari','iphone'))
+              stage('native Safari driver')
+              for attempt in range(2):
+                  try:
+                      d=create_driver()
+                      break
+                  except WebDriverException:
+                      if attempt: raise
+                      time.sleep(8)
+              caps=d.capabilities
+              require(str(caps.get('browserName','')).lower()=='safari')
+              if TARGET=='iphone':
+                  require(str(caps.get('platformName','')).lower()=='ios')
+              else:
+                  d.set_window_size(1366,950)
+              report('Safari',re.sub(r'[^0-9.]','',str(caps.get('browserVersion',''))),TARGET)
+              d.set_page_load_timeout(65)
+              stage('secure shop')
+              go('/account/login')
+              require(js("return /iPhone/.test(navigator.userAgent)&&innerWidth<510" if TARGET=='iphone' else "return /Macintosh/.test(navigator.userAgent)&&innerWidth>=900"))
+              consent()
+              sign_in()
+              stage('existing checkout')
+              go('/checkout/confirm')
+              wait(lambda:js("return !!document.querySelector('details.ba-checkout-warranty > summary')"))
+              time.sleep(2)
+              stage('checkout identity and safety')
+              prior=wait(state)
+              require(prior['account'] and prior['safe'])
+              initial=check_state(False)
+              report('PASS single collapsed header before terms, viewport',initial['width'],'height',initial['height'])
+              toggle(True)
+              expanded=check_state(True,initial)
+              report('PASS native open, graphic and PDF',expanded['imageWidth'],'x',expanded['imageHeight'])
+              toggle(False)
+              check_state(False,initial)
+              report('PASS native close, stable total, terms unchecked, order disabled')
+              report('WARRANTY_SAFARI_PASS',TARGET)
+          except Exception as exc:
+              report('WARRANTY_SAFARI_INCOMPLETE',TARGET,step,type(exc).__name__)
+              raise SystemExit(1)
+          finally:
+              if d:
+                  try: d.quit()
+                  except Exception: pass
+          PY
+      - name: Shut down iOS simulator
+        if: always() && matrix.target == 'iphone'
+        run: xcrun simctl shutdown all || true
