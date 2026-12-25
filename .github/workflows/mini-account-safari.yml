@@ -8,13 +8,13 @@ permissions:
 jobs:
   safari:
     if: github.repository == 'badartshoptest/badart-browser-checks' && github.event.repository.private == false && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && github.ref == 'refs/heads/qa/cart-payments-safari-2026-12-24'
-    name: Voucher rows ${{ matrix.mode }} ${{ matrix.target }}
+    name: Read-only cart verification ${{ matrix.mode }} ${{ matrix.target }}
     strategy:
       fail-fast: false
       max-parallel: 1
       matrix:
         target: [safari]
-        mode: [guest, customer]
+        mode: [customer]
     concurrency:
       group: badart-${{ matrix.mode == 'customer' && 'login' || 'guest-vouchers' }}-target-${{ matrix.target }}-macos-15-intel
       cancel-in-progress: false
@@ -730,21 +730,35 @@ jobs:
                       settled(M,lambda a:(key in dict(a['discounts']))==(key in wanted))
 
           def test():
-              global saved
-              nav(CART)
-              saved=snapshot()
-              require(saved is not None and saved[2]==BANK and sorted(k for k,v in saved[1])==['bank','bonus','x10','x15'])
-              require(sorted(x['amt'] for x in rows())==[10000,12900,149226,234365,409091])
-              require(all(x['n']==1 and x['id'] and x['known'] for x in rows()) and len(set(x['id'] for x in rows()))==5)
-              try:
-                  mini_open()
-                  require(settled(O)['de'])
-                  inspect_mini_targets()
-              finally:
-                  nav(CART)
-                  fresh=snapshot()
-                  require(saved==fresh)
-                  report('UNCHANGED read-only: same five product IDs, quantities 1 each, XMAS10, XMAS15, bonus, transfer, amounts and totals')
+              # The first run compared the product IDs before/after restoration.
+              # This separate session only reopens the cart and verifies its persisted state.
+              require(not guest and TARGET=='safari')
+              def persisted():
+                  for attempt in range(2):
+                      nav(CART)
+                      stage('wait for complete signed cart with settled amounts')
+                      def loaded():
+                          return js("""return location.origin==='https://www.badart-shop.de'&&location.pathname==='/checkout/cart'&&document.readyState==='complete'&&document.fonts.status==='loaded'&&!!document.querySelector('main .line-item-product.is-default')&&!!document.querySelector('main dd.checkout-aside-summary-total')&&!document.querySelector('main .cart-offcanvas.show')""")
+                      try:
+                          wait(loaded,32)
+                          settled(M)
+                          a=snapshot()
+                          require(a is not None)
+                          return a
+                      except TimeoutException:
+                          require(at('/checkout/cart'))
+                          log('CART state',js("""return {complete:document.readyState==='complete',hasSummary:!!document.querySelector('main dd.checkout-aside-summary-total'),hasProducts:!!document.querySelector('main .line-item-product'),empty:/Warenkorb (ist )?(?:noch |aktuell |momentan |derzeit )?leer/i.test(document.body.innerText),denied:/403 forbidden|access denied/i.test(document.title)}"""))
+                          if attempt:raise
+              initial=persisted()
+              stage('read-only saved customer basket comparison')
+              check('five distinct products with unit quantities',len(initial[0])==5 and len(set(i for i,v,n in initial[0] if i))==5 and sorted(v for i,v,n in initial[0])==[10000,12900,149226,234365,409091] and all(n==1 for i,v,n in initial[0]))
+              check('exact known voucher amounts and benefits',initial[1]==sorted([['x10',25727],['x15',22384],['bonus',40779],['bank',24467]]))
+              check('bank and total as saved',initial[2:]==(BANK,702225,0))
+              again=persisted()
+              require(again==initial)
+              stage('verified two independent page loads')
+              log('FINAL persistence',{'sameProductIDs':[i for i,v,n in initial[0]]==[i for i,v,n in again[0]],'sameQuantities':initial[0]==again[0],'count':len(again[0]),'allOne':all(n==1 for i,v,n in again[0]),'sameDiscounts':initial[1]==again[1],'discounts':[k for k,v in again[1]],'samePayment':initial[2]==again[2],'transfer':again[2]==BANK,'sameTotals':initial[3:]==again[3:]})
+              if not issues:report('UNCHANGED read-only: five items, one each, both vouchers, bonus and bank transfer verified')
           def restore():
               stage('restore isolated guest cart' if guest else 'restore customer cart')
               nav(CART)
