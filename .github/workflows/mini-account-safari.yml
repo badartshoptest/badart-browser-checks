@@ -15,10 +15,10 @@ jobs:
       matrix:
         target: [iphone]
     concurrency:
-      group: badart-login-target-${{ matrix.target }}-macos-15-intel
+      group: badart-login-target-${{ matrix.target }}-macos-15
       cancel-in-progress: false
-    runs-on: macos-15-intel
-    timeout-minutes: 15
+    runs-on: macos-15
+    timeout-minutes: 28
     env:
       TARGET: ${{ matrix.target }}
       CONSENT: necessary
@@ -27,7 +27,7 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
-          ref: f4e188012174d25121ee1f9ed69cd89579e8ca4c
+          ref: 8323f60e4e1396c0ba3107f42c8fbbbf90dd46d8
           persist-credentials: false
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
         with:
@@ -58,7 +58,7 @@ jobs:
           except OSError:
               print('No separate simulator window. Native tap proof is still required.')
           PY
-      - name: Verify existing customer mini basket
+      - name: Verify both carts and confirm summary in test account
         env:
           SHOP_TEST_EMAIL: ${{ secrets.SHOP_TEST_EMAIL }}
           SHOP_TEST_PASSWORD: ${{ secrets.SHOP_TEST_PASSWORD }}
@@ -71,7 +71,7 @@ jobs:
           from selenium.common.exceptions import WebDriverException, StaleElementReferenceException, TimeoutException
           from check_shop import BASE, TARGET, create_driver
           from pathlib import Path
-          
+
           email = os.environ.pop('SHOP_TEST_EMAIL', '')
           password = os.environ.pop('SHOP_TEST_PASSWORD', '')
           d = None
@@ -85,12 +85,13 @@ jobs:
               global step
               step = label
               print('STEP', label, flush=True)
-          def require(value):
+          def require(value,*_):
               if not value:
                   raise RuntimeError('check failed')
           def js(script, *args):
               return d.execute_script(script, *args)
           def wait(fn, seconds=38):
+              if isinstance(fn,str):return WebDriverWait(d,seconds,.35,ignored_exceptions=(WebDriverException,)).until(lambda _: js("return ("+fn+")"))
               return WebDriverWait(d,seconds,.35,ignored_exceptions=(StaleElementReferenceException,)).until(lambda _:fn())
           def at(path):
               u = urlsplit(d.current_url)
@@ -239,54 +240,370 @@ jobs:
                   stage('test login rejected - no repeat')
               require(result=='authenticated' and (at('/account') or at('/checkout/confirm')))
               report('PASS authenticated session: protected page and account evidence')
-          
-          def view():
-              return js("""
-              const e=document.querySelector('.cart-offcanvas.show'),p=e?.querySelector('select[id^=badart-payment-choice-]'),a=e?.querySelector('select[id^=badart-shipping-address-]');
-              if(!a||!p||a.disabled||p.disabled||!e.querySelector('.badart-mini-grandtotal'))return null;
-              const info=s=>e.querySelector(s)?.textContent.replace(/\\s/g,'')||'';
-              const r=x=>x.getBoundingClientRect(), shown=x=>r(x).width>0&&r(x).height>=40&&r(x).left>=-1&&r(x).right<=innerWidth+1;
-              return {place:a.selectedOptions[0].label,payment:p.selectedOptions[0].label,
-                de:[...a.options].some(o=>o.label==='Deutschland'),fr:[...a.options].some(o=>o.label==='Frankreich'),
-                fit:shown(a)&&shown(p)&&r(a).bottom<=r(p).top&&e.scrollWidth<=e.clientWidth+1,
-                n:e.querySelectorAll('.line-item-product').length,discount:[...e.querySelectorAll('.line-item-promotion')].some(l=>l.innerText.includes('Skonto')),
-                tax:info('.badart-mini-vat'),total:info('.badart-mini-grandtotal'),shipping:info('.shipping-value'),
-                unique:e.querySelectorAll('.badart-payment-choice select').length===2};
-              """)
-          def opened():
-              stage('header cart')
-              wait(lambda: js('return document.readyState==="complete"'))
-              time.sleep(1)
-              el=wait(lambda:next((e for e in d.find_elements(By.CSS_SELECTOR,'a[data-cart-widget]') if e.is_displayed()),None))
-              el.click()
-              stage('customer fields')
-              return wait(view)
-          def expect(place,method):
-              stage('validate '+place+' '+method)
-              r=wait(lambda:(v if (v:=view()) and v['place']==place and v['payment']==method else False))
-              require(at('/checkout/cart') and r['fit'] and r['unique'] and r['n']==before['n'] and r['fr'] and r['de'])
-              require(('19%' if place=='Deutschland' else '20%') in r['tax'] and '€' in r['shipping'] and '€' in r['total'])
-              require(r['discount']==(method==bank))
-              report('PASS visible selectors, VAT, shipping, discount and in-place update',place,method)
-              return r
-          def choose(prefix,label):
-              require(at('/checkout/cart'))
-              stage('select '+label)
-              require(js("""
-                  const f=document.querySelector('.cart-offcanvas.show select[id^="'+arguments[0]+'"]');
-                  if(!f||f.disabled)return false;
-                  const matches=[...f.options].filter(o=>o.label===arguments[1]&&!o.disabled);
-                  if(matches.length!==1)return false;
-                  f.scrollIntoView({block:'center'});
-                  f.value=matches[0].value;
-                  f.dispatchEvent(new Event('input',{bubbles:true}));
-                  f.dispatchEvent(new Event('change',{bubbles:true}));
-                  return true;
-              """,prefix,label))
-          bank='Banküberweisung -3%'
-          de,fr='Deutschland','Frankreich'
-          pay,land='badart-payment-choice-','badart-shipping-address-'
+
+          import json
+          from check_shop import safe_text
+          passed=[]
+          issues=[]
+          def check(name,condition):
+              if not condition:
+                  issues.append(name)
+                  print('FAIL',name)
+              else:
+                  passed.append(name)
+          def log(label,obj):
+              print(label,json.dumps(obj,ensure_ascii=True))
+          CART=BASE+'/checkout/cart'
+          TAP=BASE+'/frost-nova2-toilettenpapierhalter-ohne-deckel-schwarz-matt-n1909-b'
+          COOL=BASE+'/tubes-scaletta-wandstehende-elektrische-plug-play-design-handtuchleiter-mit-7-sprossen-schwarz-matt-scm7-1859005'
+          def nav(url):
+              require(url in (CART,TAP,COOL) or url in originals.values(),'navigation scope')
+              stage('cart navigation' if url==CART else 'QA product')
+              old=js('return performance.timeOrigin')
+              js('const u=arguments[0];setTimeout(()=>{if(location.href===u)location.reload();else location.assign(u);},80);return true',url)
+              start=time.monotonic()
+              while time.monotonic()-start<95:
+                  try:
+                      s=js('return {url:location.origin+location.pathname,origin:performance.timeOrigin,state:document.readyState,main:!!document.querySelector("main"),title:document.title}')
+                      if s['url']==url and s['origin']!=old and s['state'] in ('interactive','complete') and s['main']:
+                          require('403' not in s['title'],'access denied')
+                          return
+                  except WebDriverException: pass
+                  time.sleep(.25)
+              raise TimeoutException('navigation incomplete')
+          def buy(url,sku,n):
+              if urlsplit(d.current_url).path!=urlsplit(url).path:nav(url)
+              stage('detect product '+sku)
+              log('product page',js("""return {skuText:document.body.textContent.includes(arguments[0]),skuVisible:document.body.innerText.includes(arguments[0]),buy:!!document.querySelector('form[action$=\"/checkout/line-item/add\"] button.btn-buy'),title:!!document.querySelector('h1')}""",sku))
+              wait('document.body.textContent.includes('+json.dumps(sku)+')')
+              wait('!!document.querySelector("button.btn-buy,button[title=\'In den Warenkorb\']")')
+              stage('click product '+sku)
+              js("""const b=[...document.querySelectorAll('form[action$=\"/checkout/line-item/add\"] button.btn-buy')].find(x=>x.getClientRects().length&&x.innerText.trim()==='In den Warenkorb');if(!b||b.disabled||!b.form||!b.form.action.startsWith(location.origin+'/checkout/line-item/add'))throw Error('product button');b.scrollIntoView({block:'center'});b.click();""")
+              stage('confirm product '+sku+' added')
+              try:
+                  wait('document.querySelectorAll(".cart-offcanvas .line-item-product").length==='+str(n),18)
+              except TimeoutException:
+                  print('Verify via main cart')
+              nav(CART)
+              wait('document.querySelectorAll("main .line-item-product.is-default").length==='+str(n))
+              check('QA product '+str(n)+' added via native cart UI',True)
+          def visible(selector):
+              return js("""const e=document.querySelector(arguments[0]);if(!e)return false;const r=e.getBoundingClientRect();return r.width>0&&r.height>0&&e.scrollWidth<=e.clientWidth+4""",selector)
+          def choose(kind,label):
+              stage('choose '+kind+' '+label)
+              selector='[data-badart-payment-choice='+kind+'] select[id^=badart-payment-choice-]'
+              wait('!!document.querySelector('+json.dumps(selector)+')&&!document.querySelector('+json.dumps(selector)+').disabled')
+              check(kind+' selection visible before change',visible(selector))
+              old=js('return performance.timeOrigin')
+              js("""const f=document.querySelector(arguments[0]);const o=[...f.options].find(x=>x.textContent.trim()===arguments[1]&&!x.disabled);if(!o||f.disabled)throw Error('unavailable option');f.scrollIntoView({block:'center'});f.value=o.value;f.dispatchEvent(new Event('change',{bubbles:true}));""",selector,label)
+              if kind=='main':
+                  wait("performance.timeOrigin!=="+str(old)+"&&location.pathname===\"/checkout/cart\"",58)
+              else:
+                  wait('!!document.querySelector(".cart-offcanvas.show ' + selector + '")&&!document.querySelector(".cart-offcanvas.show ' + selector + '").disabled&&document.querySelector(".cart-offcanvas.show ' + selector + '").selectedOptions[0].textContent.trim()==='+json.dumps(label),58)
+                  check('mini choice stays on cart, not checkout',urlsplit(d.current_url).path=="/checkout/cart")
+          def mini_open():
+              stage('open mini cart')
+              wait('document.readyState==="complete"',55)
+              js('window.scrollTo(0,0)')
+              time.sleep(2.5)
+              def opened():return js("return !!document.querySelector('.cart-offcanvas.show')")
+              selector='[data-off-canvas-cart] a.header-cart-btn'
+              for i in range(2):
+                  if opened():break
+                  before=js('return performance.timeOrigin')
+                  try:
+                      a=next(e for e in d.find_elements(By.CSS_SELECTOR,selector) if e.is_displayed() and e.is_enabled())
+                      log('HEADER',js("""const a=arguments[0],r=a.getBoundingClientRect();return {w:r.width,h:r.height,t:r.top,topmost:a.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)),attempt:arguments[1]}""",a,i+1))
+                      a.click()
+                  except (WebDriverException,StopIteration) as e:
+                      log('CLICK',type(e).__name__)
+                  try:
+                      wait('!!document.querySelector(".cart-offcanvas.show")',15)
+                      break
+                  except TimeoutException:
+                      log('OPEN',js("""return {reloaded:performance.timeOrigin!==arguments[0],ready:document.readyState,empty:!document.querySelector('.cart-offcanvas'),dialog:!!document.querySelector('dialog[open],.modal.show'),cart:location.pathname==='/checkout/cart'}""",before))
+                      if i==0 and not opened():
+                          wait('document.readyState==="complete"')
+                          js('window.scrollTo(0,0)')
+                          time.sleep(3)
+              check('opened mini cart in Safari',opened())
+              wait('!!document.querySelector(".cart-offcanvas.show .ba-cart-goals")',40)
+          PP,BANK='PayPal','Banküberweisung -3%'
+          M,O='main','mini'
+          def root(k):
+              return 'main' if k==M else '.cart-offcanvas.show'
+          def readcart(k):
+              return js(r"""
+              const r=document.querySelector(arguments[0]),mini=arguments[1],t=e=>e?.textContent.trim().replace(/\s+/g,' ')||'';
+              if(!r||document.readyState==='loading')return null;
+              const q=s=>r.querySelector(s),all=s=>[...r.querySelectorAll(s)],price=e=>{const m=t(e).match(/([\d.]+),(\d{2})\s*€/);return m?Number(m[1].replace(/\./g,'')+m[2]):null};
+              const panel=q('.ba-cart-goals'),land=q('select[id^=badart-shipping-address-],select[name=countryId]')||(!mini&&q('select[name=shippingMethodId],.badart-shipping-country')),pay=q('select[id^=badart-payment-choice-]'),h=q('[data-badart-payment-hint]');
+              if(!pay||pay.disabled||q('.badart-mini-prices-pending,[data-badart-payment-choice][aria-busy=true]'))return null;
+              const box=e=>e.getBoundingClientRect(), fits=e=>!!e&&box(e).width>0&&box(e).height>0&&box(e).left>=-2&&box(e).right<=innerWidth+2&&e.scrollWidth<=e.clientWidth+2&&getComputedStyle(e).visibility==='visible';
+              const rows=all('.line-item-product'),pro=all('.line-item-promotion'),v=e=>price(e.querySelector('.line-item-total-price-value')),label=e=>t(e.querySelector('.line-item-label'));
+              const term=name=>all('.checkout-aside-summary-list dt').find(e=>t(e)===name)?.nextElementSibling;
+              const total=q(mini?'.badart-mini-grandtotal strong:last-child':'dd.checkout-aside-summary-total'),ship=mini?q('.offcanvas-shipping-info .shipping-value'):term('Versandkosten');
+              const key=e=>/Skonto/i.test(label(e))?'bank':/Scaletta/i.test(label(e))?'x15':/Missoni/i.test(label(e))?'x10':/^5\s*% Rabatt ab 5\.000/.test(label(e))?'bonus':'other';
+              const wrap=q(mini?'.offcanvas-summary':'.badart-payment-choice'),sum=q(mini?'.badart-mini-grandtotal':'.checkout-aside-summary-list-container');
+              const skin=wrap&&sum&&getComputedStyle(wrap).backgroundColor==='rgb(252, 251, 249)'&&(mini||Math.abs(box(wrap).bottom-box(sum).top)<2&&getComputedStyle(sum).backgroundColor==='rgb(252, 251, 249)')&&all('.line-item-promotion .line-item-label,.line-item-promotion .line-item-total-price-value').every(e=>getComputedStyle(e).color==='rgb(33, 92, 58)');
+              return {skin:!!skin,de:!!land&&/Deutschland/.test(t(land.selectedOptions?.[0]||land)),selector:!!land&&land.tagName==='SELECT'&&!land.disabled&&fits(land),pay:['PayPal','Banküberweisung -3%'].includes(t(pay.selectedOptions[0]))?t(pay.selectedOptions[0]):'other',items:rows.map(e=>[Number(e.querySelector('input[name=quantity]')?.defaultValue),v(e)]),discounts:pro.map(e=>[key(e),v(e)]),
+                ship:price(ship),total:price(total),n:all('.ba-cart-goals').length,
+                goals:all('.ba-goal').map(e=>[t(e).includes('Versand')?'ship':'bonus',!!e.querySelector('.ba-goal-track'),price(e.querySelector('.ba-goal-rest')||e),parseFloat(e.querySelector('.ba-goal-fill')?.style.width)||0,e.classList.contains('ba-goal-ok')]),
+                hint:price(h?.querySelector('strong')),hints:all('[data-badart-payment-hint]').length,
+                fit:[panel,pay,...all('.ba-goal-track,.ba-goal-fill,[data-badart-payment-hint]')].every(fits),
+                order:!!panel&&box(panel).bottom<=box(pay).top+1&&(!land||!fits(land)||(box(panel).bottom<=box(land).top+1&&box(land).bottom<=box(pay).top+1)),
+                weight:all('.ba-goal,.ba-goal-rest,.ba-goal-ok,[data-badart-payment-hint],[data-badart-payment-hint] strong').every(e=>parseInt(getComputedStyle(e).fontWeight)<=600)
+              }""",root(k),k==O)
+          def coupon(code,remove=False):
+              stage(('remove ' if remove else 'apply ')+code)
+              require(code in ['XMAS10','XMAS15'],'allowed code')
+              old=js('return performance.timeOrigin')
+              js("""const [code,remove]=arguments;if(location.pathname!='/checkout/cart')throw Error('not cart');
+              if(remove){const row=[...document.querySelectorAll('main .line-item-promotion')].find(e=>e.innerText.includes(code==='XMAS10'?'Missoni':'Scaletta')),b=row?.querySelector('.line-item-remove-button');
+              if(!b?.form?.action.startsWith(location.origin+'/checkout/')||!b.form.action.includes('delete'))throw Error('remove');b.click();return}
+              const f=document.querySelector('main form.cart-add-promotion'),i=f?.querySelector('input[name=code]'),b=f?.querySelector('.checkout-aside-add-promotion-button');
+              if(!b||!i||f.action!==location.origin+'/checkout/promotion/add'||b.disabled)throw Error('coupon');
+              i.scrollIntoView({block:'center'});i.value=code;i.dispatchEvent(new Event('input',{bubbles:true}));i.dispatchEvent(new Event('change',{bubbles:true}));b.click()""",code,remove)
+              wait("performance.timeOrigin!=="+str(old)+"&&location.pathname==='/checkout/cart'&&document.readyState!=='loading'",55)
+          def qty(k,n):
+              stage('TUBES quantity '+k+' '+str(n))
+              js("""const r=document.querySelector(arguments[0]),row=[...r.querySelectorAll('.line-item-product')].find(e=>/Scaletta/i.test(e.innerText)),i=row?.querySelector('input[name=quantity]');
+              if(!i?.form?.action.startsWith(location.origin+'/checkout/line-item/change-quantity/')||i.disabled||!i.getClientRects().length)throw Error('quantity');
+              i.scrollIntoView({block:'center'});i.focus();i.value=String(arguments[1]);i.dispatchEvent(new Event('input',{bubbles:true}));i.dispatchEvent(new Event('change',{bubbles:true}));i.blur()""",root(k),n)
+          def closemini():
+              stage('close cart')
+              js("""const b=document.querySelector('.cart-offcanvas.show button.offcanvas-close');if(!b)throw Error('close');b.click()""")
+              wait('!document.querySelector(".cart-offcanvas.show")')
+              time.sleep(2)
+              nav(CART)
+          def receipt(a):
+              stage('customer confirm')
+              js("""const a=document.querySelector('main a.begin-checkout-btn')||[...document.querySelectorAll('main a')].find(e=>e.innerText.trim()==='Zur Kasse');if(!a||new URL(a.href).origin!==location.origin||!['/checkout/confirm','/checkout/register'].includes(new URL(a.href).pathname))throw Error('checkout');a.click()""")
+              wait("location.pathname==='/checkout/confirm'&&document.readyState==='complete'&&!!document.querySelector('main .tcinn-ac-mobile-summary-bar')",60)
+              js("""const s=document.querySelector('main summary.tcinn-ac-mobile-summary-bar');if(!s||s.parentElement.tagName!=='DETAILS')throw Error('summary');s.scrollIntoView({block:'center'});if(!s.parentElement.open)s.click()""")
+              wait("!!document.querySelector('main details[open] .tcinn-ac-mobile-summary-grandtotal')&&document.querySelector('main details[open] .tcinn-ac-mobile-summary-grandtotal').getClientRects().length>0",30)
+              r=js(r"""
+              const m=document.querySelector('main'),root=m.querySelector('details[open].tcinn-ac-mobile-summary'),t=e=>e?.textContent.trim().replace(/\s+/g,' ')||'';
+              const money=e=>{const x=t(e).match(/([\d.]+),(\d{2})\s*€/);return x?Number(x[1].replace(/\./g,'')+x[2]):null};
+              const all=[...root.querySelectorAll('.tcinn-ac-mobile-summary-totals .tcinn-ac-mobile-summary-row')],sign=e=>/Skonto/i.test(t(e))?'bank':/Scaletta/i.test(t(e))?'x15':/Missoni/i.test(t(e))?'x10':/^5\s*% Rabatt/.test(t(e))?'bonus':'other';
+              const list=all.filter(e=>e.classList.contains('tcinn-ac-summary-discount'));
+              const ship=all.find(e=>t(e).startsWith('Versandkosten'));
+              return {skin:getComputedStyle(root.querySelector('.tcinn-ac-mobile-summary-totals')).backgroundColor==='rgb(252, 251, 249)'&&list.every(e=>getComputedStyle(e).color==='rgb(33, 92, 58)'),goals:m.querySelectorAll('.ba-cart-goals,.ba-goal-track,[data-badart-payment-hint],[data-badart-checkout-payment-hint]').length,
+              total:money(root.querySelector('.tcinn-ac-mobile-summary-grandtotal')),ship:money(ship),free:!!m.querySelector('.ba-delivery-free'),
+              discounts:list.map(e=>[sign(e),money(e.lastElementChild)]),visible:[...list,ship,root.querySelector('.tcinn-ac-mobile-summary-grandtotal')].every(e=>e&&e.getBoundingClientRect().width>0&&e.getBoundingClientRect().right<=innerWidth+2&&e.scrollWidth<=e.clientWidth+3&&getComputedStyle(e).visibility==='visible'),
+              prompts:/bis zum (kostenlosen Versand|5%-Rabatt)|sparen mit Banküberweisung/.test(t(root))}""")
+              require(at('/checkout/confirm'))
+              check('checkout terms untouched',js("""return !document.querySelector('.tcinn-ac-confirm-tos input[type=checkbox]:checked')"""))
+              log('RECEIPT cents',r)
+              check('confirmed checkout skin',r['skin'])
+              check('checkout only actual benefits',r['goals']==0 and not r['prompts'] and r['visible'] and r['free']==(a['ship']==0) and sorted(r['discounts'])==sorted(a['discounts']) and r['total']==a['total'] and r['ship']==a['ship'])
+          def agree(x,y):
+              check('identical amounts and benefits in both carts',all(x[k]==y[k] for k in ('total','ship','goals','hint','hints')) and sorted(x['discounts'])==sorted(y['discounts']))
+
+          originals={}
+          saved=None
           changed=False
+          def rows():
+              require(at('/checkout/cart'))
+              return js(r"""
+              return [...document.querySelectorAll('main .line-item-product.is-default')].map(e=>{
+                const v=e.querySelector('.line-item-total-price-value')?.textContent.match(/([\d.]+),(\d{2})\s*€/);
+                const a=e.querySelector('a.line-item-label,a.line-item-img-link,a[href*="badart-shop.de/"]');
+                const i=e.querySelector('input[name=quantity]');
+                const id=[e.querySelector('.line-item-remove-button')?.form?.action,i?.form?.action].map(v=>v?.split('/').pop()).find(v=>v&&/^[a-f0-9]{32}$/.test(v))||'';
+                return {id,known:/FROST|Scaletta|Missoni|Gessi/i.test(e.innerText),amt:v?Number(v[1].replace(/\./g,'')+v[2]):null,n:Number(i?.defaultValue),url:a?.href||''}
+              })""")
+          def snapshot():
+              require(at('/checkout/cart'))
+              if not rows():
+                  require(js("return !!document.querySelector('main')&&!document.querySelector('main .line-item-product')&&/Warenkorb (ist )?(?:noch |aktuell |momentan |derzeit )?leer/i.test(document.body.innerText)"))
+                  return None
+              a=wait(lambda:readcart(M))
+              require(a['pay'] in (PP,BANK))
+              return (sorted((x['id'],x['amt'],x['n']) for x in rows()),sorted(a['discounts']),a['pay'],a['total'],a['ship'])
+          def verify(k,pay,count,cs,units=1):
+              stage('verify '+k+' '+pay+' '+','.join(cs))
+              def ready():
+                  a=readcart(k)
+                  return a if a and a['pay']==pay and a['total'] and a['ship']!=None and a['n']==1 and len(a['items'])==count and sum(e[0] for e in a['items'])==count+units-1 and ('bank' in dict(a['discounts']))==(pay==BANK) else False
+              try:a=wait(ready,26)
+              except TimeoutException:
+                  log('unsettled',readcart(k));raise
+              if not (a['fit'] and a['order'] and a['skin'] and (k==M or a['selector'])):
+                  time.sleep(1)
+                  a=wait(ready,8)
+              log('RESULT cents',a)
+              require(at('/checkout/cart'))
+              g=sum(e[1] for e in a['items'])
+              dct=dict(a['discounts'])
+              check(k+' matching design',a['skin'])
+              check(k+' no overflow and panel order',a['fit'] and a['order'] and a['weight'] and a['n']==1)
+              if k==O:check('mini DE selector',a['selector'] and a['de'])
+              check(k+' balance',g-sum(v for _,v in a['discounts'])+a['ship']==a['total'])
+              check(k+' skonto single display',a['hints']==int(pay==PP) and (dct.get('bank') if pay==BANK else a['hint'])==(g*3+50)//100)
+              x10=(12900+(10000 if count in (3,5) else 0)+(234365 if count==5 else 0)+5)//10
+              x15=(149226*units*15+50)//100
+              expected={c:{'x10':x10,'x15':x15}[c] for c in cs}
+              eligible=g-sum(expected.values())
+              if eligible>=500000:expected['bonus']=(g*5+50)//100
+              if pay==BANK:expected['bank']=(g*3+50)//100
+              check(k+' exact coupon allocation',sorted(a['discounts'])==sorted([list(x) for x in expected.items()]))
+              check(k+' DE shipping',a['ship']==(0 if g>=200000 else 1750))
+              targets=[['ship',True,200000-g,g/2000,False] if g<200000 else ['ship',False,None,0,True]]
+              targets.append(['bonus',False,expected['bonus'],0,True] if 'bonus' in expected else ['bonus',True,500000-eligible,eligible/5000,False])
+              check(k+' threshold figures and widths',len(a['goals'])==2 and all(x[:3]==y[:3] and abs(min(x[3],99.5)-y[3])<.02 and x[4]==y[4] for x,y in zip(targets,a['goals'])))
+              return a
+          def receipt_check(a):
+              try:receipt(a)
+              except Exception as e:
+                  print('CHECKOUT',type(e).__name__,at('/checkout/confirm'))
+                  if at('/checkout/confirm'):
+                      log('flags',js("""return {summary:!!document.querySelector('.tcinn-ac-mobile-summary'),details:!!document.querySelector('details[open].tcinn-ac-mobile-summary'),total:!!document.querySelector('.tcinn-ac-mobile-summary-grandtotal'),aside:!!document.querySelector('.checkout-aside-summary-list'),goals:!!document.querySelector('.ba-cart-goals'),alerts:!!document.querySelector('.alert-danger')}"""))
+                  issues.append('checkout measurement')
+              nav(CART)
+          def change(k,method):
+              require(at('/checkout/cart') and method in [BANK,PP])
+              if wait(lambda:readcart(k))['pay']!=method:choose(k,method)
+          def compare(n,cs,units=1,cycle=True):
+              a=verify(M,PP,n,cs,units)
+              if cycle:
+                  change(M,BANK)
+                  b=verify(M,BANK,n,cs,units)
+                  check('main skonto delta',a['total']-b['total']==a['hint'] and a['goals']==b['goals'])
+                  receipt_check(b)
+                  change(M,PP)
+                  agree(a,verify(M,PP,n,cs,units))
+              mini_open()
+              agree(a,verify(O,PP,n,cs,units))
+              if cycle:
+                  change(O,BANK)
+                  agree(b,verify(O,BANK,n,cs,units))
+                  change(O,PP)
+                  agree(a,verify(O,PP,n,cs,units))
+              closemini()
+              agree(a,verify(M,PP,n,cs,units))
+              receipt_check(a)
+          def erase(item):
+              stage('remove identified test item')
+              require(at('/checkout/cart') and re.fullmatch('[a-f0-9]{32}',item))
+              n=len(rows())
+              require(js("""const b=[...document.querySelectorAll('main .line-item-product.is-default .line-item-remove-button')].filter(b=>b.form?.action===location.origin+'/checkout/line-item/delete/'+arguments[0]);if(b.length!==1)return false;b[0].click();return true""",item))
+              wait(lambda:at('/checkout/cart') and js("return document.readyState!=='loading'") and len(rows())==n-1)
+          def match_product(item,add=False):
+              return js("""const [id,add]=arguments;
+              const buttons=[...document.querySelectorAll('form[action$="/checkout/line-item/add"] button.btn-buy')].filter(b=>b.form.action===location.origin+'/checkout/line-item/add'&&!b.disabled&&b.getClientRects().length&&b.innerText.trim()==='In den Warenkorb'&&[...b.form.elements].some(e=>e.name.endsWith('[referencedId]')&&e.value===id)&&[...b.form.elements].some(e=>e.name.endsWith('[quantity]')&&Number(e.value)===1));
+              if(buttons.length!==1)return false;if(add)buttons[0].click();return true""",item,add)
+          def restore_items():
+              for item,url in originals.items():
+                  if item in [x['id'] for x in rows()]:continue
+                  nav(url)
+                  wait(lambda:match_product(item))
+                  require(match_product(item,True))
+                  try:wait("!!document.querySelector('.cart-offcanvas.show .line-item-product')",18)
+                  except TimeoutException:time.sleep(2)
+                  nav(CART)
+                  require(item in [x['id'] for x in rows()])
+          def set_codes(wanted):
+              for code,key in [('XMAS10','x10'),('XMAS15','x15')]:
+                  if (key in dict(wait(lambda:readcart(M))['discounts']))!=(key in wanted):
+                      coupon(code,key not in wanted)
+                      wait(lambda:readcart(M) and (key in dict(readcart(M)['discounts']))==(key in wanted))
+
+          def test():
+              global saved,changed,original
+              nav(CART)
+              saved=snapshot()
+              both=['x10','x15']
+              if saved is not None:
+                  stage('guard saved basket')
+                  prices=sorted(x['amt'] for x in rows())
+                  print('Initial cart size',len(prices))
+                  recognized=(prices in ([12900,149226],[10000,12900,149226],[10000,12900,149226,234365,409091]) and all(x['n']==1 and x['id'] and x['known'] for x in rows()) and all(k in ('x10','x15','bank','bonus') for k,v in saved[1]))
+                  if not recognized:
+                      stage('unrecognized fixture; no edits')
+                      a=wait(lambda:readcart(M))
+                      mini_open()
+                      b=wait(lambda:readcart(O))
+                      check('read only layout',a['order'] and b['order'] and a['fit'] and b['fit'])
+                      agree(a,b)
+                      closemini()
+                      require(saved==snapshot())
+                      report('Unrecognized fixture: compared both cart layouts. No changes.')
+                      issues.append('fixture')
+                      return
+                  original=saved[2]
+                  mini_open()
+                  state=wait(lambda:readcart(O))
+                  require(state['de'] and state['pay']==original)
+                  closemini()
+                  require(snapshot()==saved)
+                  changed=True
+                  change(M,PP)
+                  set_codes(both)
+                  if len(prices)==5:
+                      compare(5,both)
+                      stage('check reversible product selection')
+                      for x in rows():
+                          if x['amt'] in [234365,409091]:
+                              u=urlsplit(x['url'])
+                              require(u.scheme=='https' and u.netloc=='www.badart-shop.de' and 'gessi' in u.path.lower() and re.fullmatch('[a-f0-9]{32}',x['id']))
+                              originals[x['id']]=BASE+u.path
+                      require(len(originals)==2)
+                      for item,url in originals.items():
+                          nav(url)
+                          stage('verify exact variant available')
+                          wait(lambda:match_product(item),15)
+                      nav(CART)
+                      require(snapshot()[0]==saved[0])
+                      for item in originals:erase(item)
+              else:
+                  stage('empty account fixture')
+                  changed=True
+                  buy(TAP,'1271852',1)
+                  original=wait(lambda:readcart(M))['pay']
+                  require(original in (PP,BANK))
+                  change(M,PP)
+                  set_codes(['x10'])
+                  compare(1,['x10'],cycle=False)
+                  buy(COOL,'1946582',2)
+                  set_codes(both)
+              n=len(rows())
+              require(n in (2,3))
+              compare(n,both)
+              for code in ('x15','x10'):
+                  set_codes([code])
+                  compare(n,[code],cycle=False)
+                  set_codes(both)
+              qty(M,3)
+              mid=verify(M,PP,n,both,3)
+              mini_open()
+              agree(mid,verify(O,PP,n,both,3))
+              qty(O,4)
+              high=verify(O,PP,n,both,4)
+              closemini()
+              agree(high,verify(M,PP,n,both,4))
+              compare(n,both,4)
+              qty(M,1)
+              verify(M,PP,n,both)
+          def restore():
+              stage('restore customer cart')
+              nav(CART)
+              if saved is None and not rows():return snapshot() is None
+              if any(x['n'] in (3,4) and x['amt']==x['n']*149226 for x in rows()):
+                  qty(M,1)
+                  wait(lambda:all(x['n']==1 for x in rows()) and any(x['amt']==149226 for x in rows()))
+              if saved is not None:
+                  restore_items()
+                  set_codes([k for k,v in saved[1]])
+                  change(M,original)
+              else:
+                  require(all(x['amt'] in (12900,149226) and x['n']==1 for x in rows()))
+                  set_codes([])
+                  if original:change(M,original)
+                  for x in rows():erase(x['id'])
+              nav(CART)
+              return snapshot()==saved
+          original=None
           try:
               stage('protected test credentials available')
               require(email and password and BASE=='https://www.badart-shop.de' and TARGET in ('safari','iphone'))
@@ -294,76 +611,63 @@ jobs:
               stage('dedicated QA customer only')
               require(hashlib.sha256(email.strip().lower().encode()).hexdigest()=='8542057f5b924925fb2f95fd7e125c6a02475d18fb533253af24d85fc5e457f2')
               stage('native Safari driver')
-              for attempt in range(2):
+              import subprocess
+              from selenium import webdriver
+              from selenium.webdriver.safari.service import Service
+              with open('mobile-capabilities.json') as infile:caps=json.load(infile)
+              udid=caps['appium:udid']
+              for attempt in range(3):
+                  service=Service()
                   try:
-                      d=create_driver()
+                      options=webdriver.SafariOptions()
+                      for key,val in {'platformName':'iOS','safari:useSimulator':True,'safari:deviceUDID':udid,'safari:deviceName':caps['appium:deviceName'],'safari:platformVersion':caps['appium:platformVersion']}.items():
+                          options.set_capability(key,val)
+                      d=webdriver.Safari(options=options, service=service)
+                      require('iPhone' in js('return navigator.userAgent'),'native iPhone')
                       break
-                  except WebDriverException as startup:
-                      known=('session not created','simulator','device','timeout','failed to establish','permission','remote automation','connection refused','ECONNRESET','unexpectedly exited')
-                      report('Driver startup flags',*(key for key in known if key in str(startup).lower()))
-                      if attempt: raise
-                      time.sleep(15)
-              caps=d.capabilities
-              require(str(caps.get('browserName','')).lower()=='safari')
-              if TARGET=='iphone':
-                  require(str(caps.get('platformName','')).lower()=='ios')
-              else:
-                  d.set_window_size(1366,950)
-              report('Safari',re.sub(r'[^0-9.]','',str(caps.get('browserVersion',''))),TARGET)
+                  except WebDriverException as e:
+                      log('STARTUP',{'attempt':attempt+1,'type':type(e).__name__,'timeout':'timed out' in str(e).lower()})
+                      try:
+                          if d is not None:d.quit()
+                          else:service.stop()
+                      except Exception:pass
+                      d=None
+                      if attempt==2:raise
+                      stage('restart selected simulator before navigating')
+                      for params in [['shutdown',udid],['boot',udid],['bootstatus',udid,'-b']]:
+                          subprocess.run(['xcrun','simctl']+params,check=True,timeout=300)
+                      time.sleep(8)
+              c=d.capabilities
+              log('browser',{k:safe_text(c.get(k,'unknown')) for k in ('browserName','browserVersion','platformName','platformVersion')})
+              check('native Safari browser',c.get('browserName','').lower()=='safari')
+              if TARGET=='iphone':check('native iOS simulator',str(c.get('platformName','')).lower()=='ios')
+              else:d.set_window_size(1366,950)
+              d.set_script_timeout(8)
               d.set_page_load_timeout(65)
               stage('secure shop')
               go('/account/login')
               require(js("return /iPhone/.test(navigator.userAgent)&&innerWidth<510" if TARGET=='iphone' else "return /Macintosh/.test(navigator.userAgent)&&innerWidth>=900"))
               consent()
               sign_in()
-              stage('test customer cart')
-              go('/checkout/cart')
-              wait(lambda:js("return !!document.querySelector('main .line-item-product')"))
-              before=opened()
-              stage('initial country and payment')
-              require(before['n']>0 and before['place']==de and before['payment'] in (bank,'PayPal'))
-              original=before['payment']
-              other='PayPal' if original==bank else bank
-              expect(de,original)
-              changed=True
-              choose(pay,other)
-              second=expect(de,other)
-              require(second['total']!=before['total'])
-              choose(land,fr)
-              third=expect(fr,other)
-              require(second['shipping']!=third['shipping'])
-              stage('close and reopen cart')
-              js("document.querySelector('.cart-offcanvas.show .js-offcanvas-close').click()")
-              wait(lambda:not js("return !!document.querySelector('.cart-offcanvas.show')"))
-              time.sleep(2)
-              go('/checkout/cart')
-              opened()
-              require(expect(fr,other)['total']==third['total'])
-              choose(land,de)
-              expect(de,other)
-              choose(pay,original)
-              require(expect(de,original)==before)
-              changed=False
-              report('MINI_ACCOUNT_SAFARI_PASS original selection and total restored')
+              email=password=None
+              test()
           except Exception as exc:
-              report('MINI_ACCOUNT_INCOMPLETE',step,type(exc).__name__)
-              raise SystemExit(1)
+              report('INCOMPLETE',step,type(exc).__name__)
+              issues.append('incomplete')
           finally:
+              if changed:
+                  try:
+                      require(restore())
+                      report('RESTORED verified initial account cart')
+                  except Exception as exc:
+                      report('RESTORE CHECK REQUIRED',step,type(exc).__name__)
+                      issues.append('restore')
               if d:
-                  if changed:
-                      try:
-                          r=wait(view,15)
-                          if r['place']==fr:
-                              choose(land,de)
-                              wait(lambda:view() and view()['place']==de)
-                          if view()['payment']!=original:
-                              choose(pay,original)
-                          require(wait(view)==before)
-                          report('Restored')
-                      except Exception:
-                          report('RESTORE CHECK REQUIRED')
-                  try: d.quit()
-                  except Exception: pass
+                  try:d.quit()
+                  except Exception:pass
+          report('Checks passed',len(passed),'issues',len(issues))
+          if issues:raise SystemExit(1)
+          report('SIGNED_CART_SAFARI_PASS')
           PY
       - name: Stop simulator
         if: always()
