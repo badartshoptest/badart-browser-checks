@@ -295,25 +295,78 @@ jobs:
               wait(ready,10)
               def changed():
                   return js("return arguments[0].parentElement.open===arguments[1]",head,opening)
-              js("arguments[0].addEventListener('click',()=>arguments[0].dataset.testHit='1',{once:true});delete arguments[0].dataset.testHit",head)
-              head.click()
-              try:
-                  wait(changed,7)
-              except TimeoutException:
-                  require(TARGET=='iphone' and ready() and at('/checkout/confirm'))
-                  require(js("return !arguments[0].dataset.testHit",head))
-                  stage('iOS touch on summary')
-                  from selenium.webdriver.common.actions.action_builder import ActionBuilder
-                  from selenium.webdriver.common.actions.pointer_input import PointerInput
-                  touch=ActionBuilder(d,mouse=PointerInput('touch','finger'))
-                  touch.pointer_action.move_to(head)
-                  touch.pointer_action.pointer_down()
-                  touch.pointer_action.pause(.12)
-                  touch.pointer_action.pointer_up()
-                  require(ready())
-                  touch.perform()
+              if TARGET=='safari':
+                  head.click()
                   wait(changed,8)
-              time.sleep(.6)
+                  time.sleep(.6)
+                  return 'native'
+              js("""
+                  const s=arguments[0],controller=new AbortController();
+                  const probe={controller,clicks:0,touches:0,elsewhere:0};
+                  s.__qaProbe=probe;
+                  for(const type of ['touchstart','pointerdown','click']){
+                      window.addEventListener(type,e=>{
+                          if(!e.isTrusted)return;
+                          if(!s.contains(e.target)){
+                              probe.elsewhere++;
+                              if(e.cancelable)e.preventDefault();
+                              e.stopImmediatePropagation();
+                          }else if(type==='click')probe.clicks++;
+                          else probe.touches++;
+                      },{capture:true,passive:false,signal:controller.signal});
+                  }
+              """,head)
+              def stats():
+                  return js("const p=arguments[0].__qaProbe;return [p.clicks,p.touches,p.elsewhere]",head)
+              def action(mode):
+                  require(at('/checkout/confirm') and ready() and state()['safe'])
+                  if mode=='element':
+                      head.click()
+                  else:
+                      from selenium.webdriver.common.actions.action_builder import ActionBuilder
+                      from selenium.webdriver.common.actions.pointer_input import PointerInput
+                      x,y=js("""
+                          const s=arguments[0],r=s.getBoundingClientRect();
+                          const x=Math.round(r.left+r.width*.36),y=Math.round(r.top+r.height/2);
+                          if(!s.contains(document.elementFromPoint(x,y)))throw Error('hit test');
+                          return [x,y];
+                      """,head)
+                      touch=ActionBuilder(d,mouse=PointerInput('touch','finger'),duration=0)
+                      touch.pointer_action.move_to_location(x,y)
+                      touch.pointer_action.pointer_down()
+                      touch.pointer_action.pause(.09)
+                      touch.pointer_action.pointer_up()
+                      touch.perform()
+              try:
+                  for mode in ('touch','element'):
+                      stage('iOS summary '+mode)
+                      try:
+                          action(mode)
+                          wait(changed,3)
+                      except WebDriverException as trouble:
+                          report('Input result',mode,type(trouble).__name__)
+                      time.sleep(.7)
+                      clicks,touches,outside=stats()
+                      report('iOS trusted input events',mode,'clicks',clicks,'touch events',touches,'outside',outside)
+                      if changed():
+                          return 'native' if clicks else 'webdriver'
+                      if clicks:
+                          break
+                  # Secondary functional check only. Never set open, alter layout, or count this as a user tap.
+                  stage('iOS disclosure DOM activation only')
+                  require(ready() and at('/checkout/confirm') and state()['safe'])
+                  require(js("""
+                      const s=arguments[0];
+                      if(location.origin!=='https://www.badart-shop.de'||location.pathname!=='/checkout/confirm'||
+                          !s.matches('details.ba-checkout-warranty > summary')||s.closest('form')||
+                          s.parentElement.open===arguments[1])return false;
+                      s.click();return true;
+                  """,head,opening))
+                  wait(changed,5)
+                  time.sleep(.7)
+                  return 'DOM-only'
+              finally:
+                  js("const s=arguments[0];s.__qaProbe.controller.abort();delete s.__qaProbe",head)
           try:
               stage('protected test credentials available')
               require(email and password and BASE=='https://www.badart-shop.de' and TARGET in ('safari','iphone'))
@@ -352,12 +405,16 @@ jobs:
               require(prior['safe'])
               initial=check_state(False)
               report('PASS single collapsed header before terms, viewport',initial['width'],'height',initial['height'])
-              toggle(True)
+              first=toggle(True)
               expanded=check_state(True,initial)
-              report('PASS native open, graphic and PDF',expanded['imageWidth'],'x',expanded['imageHeight'])
-              toggle(False)
+              report('PASS open, graphic and PDF',first,expanded['imageWidth'],'x',expanded['imageHeight'])
+              second=toggle(False)
               check_state(False,initial)
-              report('PASS native close, stable total, terms unchecked, order disabled')
+              report('PASS close, stable total, terms unchecked, order disabled',second)
+              if first!='native' or second!='native':
+                  report('WARRANTY_LAYOUT_PASS only, native input remains unconfirmed',first,second)
+                  stage('native tap proof')
+                  require(False)
               report('WARRANTY_SAFARI_PASS',TARGET)
           except Exception as exc:
               report('WARRANTY_SAFARI_INCOMPLETE',TARGET,step,type(exc).__name__)
