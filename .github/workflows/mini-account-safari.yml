@@ -8,14 +8,15 @@ permissions:
 jobs:
   safari:
     if: github.repository == 'badartshoptest/badart-browser-checks' && github.event.repository.private == false && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && github.ref == 'refs/heads/qa/cart-payments-safari-2026-12-24'
-    name: Mini customer ${{ matrix.target }}
+    name: Voucher rows ${{ matrix.mode }} ${{ matrix.target }}
     strategy:
       fail-fast: false
-      max-parallel: 1
+      max-parallel: 2
       matrix:
         target: [iphone]
+        mode: [customer, guest]
     concurrency:
-      group: badart-login-target-${{ matrix.target }}-macos-15
+      group: badart-${{ matrix.mode == 'customer' && 'login' || 'guest-vouchers' }}-target-${{ matrix.target }}-macos-15
       cancel-in-progress: false
     runs-on: macos-15
     timeout-minutes: 28
@@ -58,10 +59,11 @@ jobs:
           except OSError:
               print('No separate simulator window. Native tap proof is still required.')
           PY
-      - name: Verify both carts and confirm summary in test account
+      - name: Verify coupon lines in both carts and checkout
         env:
-          SHOP_TEST_EMAIL: ${{ secrets.SHOP_TEST_EMAIL }}
-          SHOP_TEST_PASSWORD: ${{ secrets.SHOP_TEST_PASSWORD }}
+          QA_MODE: ${{ matrix.mode }}
+          SHOP_TEST_EMAIL: ${{ matrix.mode == 'customer' && secrets.SHOP_TEST_EMAIL || '' }}
+          SHOP_TEST_PASSWORD: ${{ matrix.mode == 'customer' && secrets.SHOP_TEST_PASSWORD || '' }}
         run: |
           python -u - <<'PY'
           import os, time, re
@@ -376,10 +378,36 @@ jobs:
               wait('!document.querySelector(".cart-offcanvas.show")')
               time.sleep(2)
               nav(CART)
+          def inspect_rows(kind,expected):
+              result=js(r"""
+              const [kind,expected,scope]=arguments;
+              const receipt=kind==='checkout', base=document.querySelector(receipt?'main details[open].tcinn-ac-mobile-summary':scope);
+              const box=e=>e.getBoundingClientRect(), shown=e=>e&&box(e).width>0&&box(e).height>0&&getComputedStyle(e).visibility==='visible';
+              const pattern={x10:/Missoni/i,x15:/Scaletta/i,bonus:/5\s*%\s*Rabatt/i,bank:/Skonto/i};
+              const candidates=[...base.querySelectorAll(receipt?'*':'.line-item-promotion')].filter(e=>shown(e)&&!e.closest('.tcinn-ac-mobile-summary-totals')&&!e.querySelector('.tcinn-ac-mobile-summary-totals'));
+              const out=expected.map(([key,cents])=>{
+                const has=e=>pattern[key]?.test(e.innerText)&&/€/.test(e.innerText);
+                const found=candidates.filter(has).filter(e=>!candidates.some(c=>c!==e&&e.contains(c)&&has(c)));
+                const e=found[0];if(!e)return {key,count:0};
+                const txt=e.innerText,match=txt.match(/[−–-]\s*([\d.]+),(\d{2})\s*€/);
+                const lines=[],w=document.createTreeWalker(e,NodeFilter.SHOW_TEXT);
+                while(w.nextNode()){
+                  const n=w.currentNode;if(!n.data.trim()||n.parentElement.closest('.visually-hidden,.sr-only')||getComputedStyle(n.parentElement).visibility!=='visible')continue;
+                  const r=document.createRange();r.selectNodeContents(n);
+                  for(const b of r.getClientRects())if(b.width>1&&b.height>1)lines.push(b);
+                }
+                return {key,count:found.length,noSubtotal:!/Zwischensumme/i.test(txt),amount:!!match&&Number(match[1].replace(/\./g,'')+match[2])===cents,
+                  fits:lines.length>0&&lines.every(b=>b.left>=-2&&b.right<=innerWidth+2)&&e.scrollWidth<=e.clientWidth+3,
+                  width:innerWidth};
+              });
+              return out""",kind,expected,root(kind))
+              log('PROMO ROWS '+kind,result)
+              check(kind+' visible single deduction without intermediate subtotal',bool(result) and all(t['count']==1 and t['noSubtotal'] and t['amount'] and t['fits'] for t in result))
           def receipt(a):
               stage('customer confirm')
               js("""const a=document.querySelector('main a.begin-checkout-btn')||[...document.querySelectorAll('main a')].find(e=>e.innerText.trim()==='Zur Kasse');if(!a||new URL(a.href).origin!==location.origin||!['/checkout/confirm','/checkout/register'].includes(new URL(a.href).pathname))throw Error('checkout');a.click()""")
-              wait("location.pathname==='/checkout/confirm'&&document.readyState==='complete'&&!!document.querySelector('main .checkout-aside-summary-list,main .tcinn-ac-mobile-summary-bar')",60)
+              checkout_path='/checkout/register' if guest else '/checkout/confirm'
+              wait("location.pathname==="+json.dumps(checkout_path)+"&&document.readyState==='complete'&&!!document.querySelector('main .checkout-aside-summary-list,main .tcinn-ac-mobile-summary-bar')",60)
               time.sleep(1.2)
               if not js("return !!document.querySelector('main .tcinn-ac-mobile-summary-bar')?.getClientRects().length"):
                   r=js(r"""
@@ -403,7 +431,8 @@ jobs:
               total:money(root.querySelector('.tcinn-ac-mobile-summary-grandtotal')),ship:money(ship),free:!!m.querySelector('.ba-delivery-free'),
               discounts:list.map(e=>[sign(e),money(e.lastElementChild)]),visible:[...list,ship,root.querySelector('.tcinn-ac-mobile-summary-grandtotal')].every(e=>e&&e.getBoundingClientRect().width>0&&e.getBoundingClientRect().right<=innerWidth+2&&e.scrollWidth<=e.clientWidth+3&&getComputedStyle(e).visibility==='visible'),
               prompts:/bis zum (kostenlosen Versand|5%-Rabatt)|sparen mit Banküberweisung/.test(t(root))}""")
-              require(at('/checkout/confirm'))
+              require(at(checkout_path))
+              inspect_rows('checkout',a['discounts'])
               check('checkout terms untouched',js("""return !document.querySelector('.tcinn-ac-confirm-tos input[type=checkbox]:checked')"""))
               log('RECEIPT cents',r)
               check('confirmed checkout skin',r['skin'])
@@ -445,6 +474,7 @@ jobs:
                   time.sleep(1)
                   a=wait(ready,8)
               log('RESULT cents',a)
+              inspect_rows(k,a['discounts'])
               require(at('/checkout/cart'))
               g=sum(e[1] for e in a['items'])
               dct=dict(a['discounts'])
@@ -622,13 +652,25 @@ jobs:
                   for x in rows():erase(x['id'])
               nav(CART)
               return snapshot()==saved
+          def guest_test():
+              nav(CART)
+              require(snapshot() is None)
+              buy(TAP,'1271852',1)
+              change(M,PP)
+              set_codes(['x10'])
+              compare(1,['x10'],cycle=False)
+              buy(COOL,'1946582',2)
+              set_codes(['x10','x15'])
+              compare(2,['x10','x15'],cycle=False)
           original=None
+          guest=os.environ['QA_MODE']=='guest'
           try:
               stage('protected test credentials available')
-              require(email and password and BASE=='https://www.badart-shop.de' and TARGET in ('safari','iphone'))
+              require(BASE=='https://www.badart-shop.de' and TARGET in ('safari','iphone'))
               import hashlib
               stage('dedicated QA customer only')
-              require(hashlib.sha256(email.strip().lower().encode()).hexdigest()=='8542057f5b924925fb2f95fd7e125c6a02475d18fb533253af24d85fc5e457f2')
+              if guest:require(not email and not password)
+              else:require(email and password and hashlib.sha256(email.strip().lower().encode()).hexdigest()=='8542057f5b924925fb2f95fd7e125c6a02475d18fb533253af24d85fc5e457f2')
               stage('native Safari driver')
               import subprocess
               from selenium import webdriver
@@ -667,9 +709,11 @@ jobs:
               go('/account/login')
               require(js("return /iPhone/.test(navigator.userAgent)&&innerWidth<510" if TARGET=='iphone' else "return /Macintosh/.test(navigator.userAgent)&&innerWidth>=900"))
               consent()
-              sign_in()
-              email=password=None
-              test()
+              if guest:guest_test()
+              else:
+                  sign_in()
+                  email=password=None
+                  test()
           except Exception as exc:
               import traceback
               report('INCOMPLETE',step,type(exc).__name__,*[f.lineno for f in traceback.extract_tb(exc.__traceback__) if f.filename=='<stdin>'])
@@ -687,7 +731,7 @@ jobs:
                   except Exception:pass
           report('Checks passed',len(passed),'issues',len(issues))
           if issues:raise SystemExit(1)
-          report('SIGNED_CART_SAFARI_PASS')
+          report('GUEST_CART_SAFARI_PASS' if guest else 'SIGNED_CART_SAFARI_PASS')
           PY
       - name: Stop simulator
         if: always()
