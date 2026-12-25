@@ -15,7 +15,7 @@ jobs:
     if: github.repository == 'badartshoptest/badart-browser-checks' && github.event.repository.private == false && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
     name: Safari Checkout ${{ matrix.target }}
     runs-on: macos-15-intel
-    timeout-minutes: 18
+    timeout-minutes: 30
     strategy:
       max-parallel: 1
       fail-fast: true
@@ -42,9 +42,38 @@ jobs:
           python -m pip install --disable-pip-version-check -r requirements.txt
           python -m unittest -q test_mechanism test_login
           sudo /usr/bin/safaridriver --enable
+      - name: Node for iOS
+        if: matrix.target == 'iphone'
+        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Apple UI automation for Safari
+        if: matrix.target == 'iphone'
+        run: |
+          npm install --global appium@3.9.0
+          python - <<'PY'
+          import subprocess
+          from mobile_setup import choose_xcuitest_version
+          xcode = subprocess.check_output(['xcodebuild', '-version'], text=True)
+          driver = choose_xcuitest_version(xcode)
+          print(xcode.strip(), 'XCUITest', driver, flush=True)
+          subprocess.run(['appium','driver','install','xcuitest@'+driver],check=True)
+          PY
       - name: Native iOS simulator
         if: matrix.target == 'iphone'
-        run: python mobile_setup.py
+        run: |
+          python mobile_setup.py
+          python - <<'PY'
+          import subprocess
+          from pathlib import Path
+          from mobile_setup import wait_for_server
+          Path('appium.log').touch()
+          server=subprocess.Popen(['appium','--address','127.0.0.1','--port','4723','--log-level','error'],
+              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+          wait_for_server(server)
+          PY
+          echo "IOS_BACKEND=appium" >> "$GITHUB_ENV"
       - name: Check existing test cart and disclosure only
         env:
           SHOP_TEST_EMAIL: ${{ secrets.SHOP_TEST_EMAIL }}
@@ -124,12 +153,26 @@ jobs:
               """,mail,pwd)
               require(submit and at('/account/login'))
               stage('test login native input')
-              mail.clear()
-              mail.send_keys(email)
-              require(at('/account/login'))
-              pwd.clear()
-              pwd.send_keys(password)
+              def enter(field,value,label):
+                  stage('check '+label+' input')
+                  require(at('/account/login') and field.is_displayed() and field.is_enabled())
+                  require(not re.search(r'[\r\n\t\ue000-\uf8ff]',value))
+                  if TARGET=='iphone':
+                      js("arguments[0].scrollIntoView({block:'center',behavior:'instant'})",field)
+                  field.clear()
+                  if TARGET=='iphone':
+                      field.click()
+                      wait(lambda:js("return document.activeElement===arguments[0]",field),6)
+                      require(at('/account/login'))
+                  field.send_keys(value)
+                  wait(lambda: js('return arguments[0].value.length===arguments[1]',field,len(value.encode('utf-16-le'))//2),6)
+              enter(mail,email,'email')
+              enter(pwd,password,'password')
+              stage('validate both fields before login')
               require(js("return arguments[0].validity.valid&&arguments[0].value.length===arguments[3]&&arguments[1].value.length===arguments[4]&&arguments[2].form===arguments[1].form",mail,pwd,submit,len(email.encode('utf-16-le'))//2,len(password.encode('utf-16-le'))//2))
+              if TARGET=='iphone':
+                  js("arguments[0].blur()",pwd)
+                  time.sleep(1)
               stage('login once')
               js("arguments[0].scrollIntoView({block:'center',behavior:'instant'})",submit)
               time.sleep(.8)
@@ -210,7 +253,9 @@ jobs:
                   try:
                       d=create_driver()
                       break
-                  except WebDriverException:
+                  except WebDriverException as startup:
+                      known=('xcodebuild','code 65','code 70','WebDriverAgent','timed out','remote debugger','safari','simulator','device not found','connection refused','ECONNRESET')
+                      report('Driver startup flags',*(key for key in known if key.lower() in str(startup).lower()))
                       if attempt: raise
                       time.sleep(8)
               caps=d.capabilities
@@ -220,10 +265,14 @@ jobs:
               else:
                   d.set_window_size(1366,950)
               report('Safari',re.sub(r'[^0-9.]','',str(caps.get('browserVersion',''))),TARGET)
-              d.set_page_load_timeout(65)
+              if TARGET=='safari':
+                  d.set_page_load_timeout(65)
               stage('secure shop')
               go('/account/login')
               require(js("return /iPhone/.test(navigator.userAgent)&&innerWidth<510" if TARGET=='iphone' else "return /Macintosh/.test(navigator.userAgent)&&innerWidth>=900"))
+              if TARGET=='iphone':
+                  version=js(r"return navigator.userAgent.match(/Version\/([0-9.]+)/)?.[1]||''")
+                  report('Mobile Safari',re.sub(r'[^0-9.]','',version),'iPhone')
               consent()
               sign_in()
               stage('existing checkout')
@@ -252,4 +301,6 @@ jobs:
           PY
       - name: Shut down iOS simulator
         if: always() && matrix.target == 'iphone'
-        run: xcrun simctl shutdown all || true
+        run: |
+          pkill -f '[a]ppium' || true
+          xcrun simctl shutdown all || true
