@@ -1,0 +1,97 @@
+name: VITA colors - native Safari
+on:
+  push:
+    branches: ['qa/vita-colors-2026-12-25']
+    paths: ['.github/workflows/vita-colors.yml']
+permissions:
+  contents: read
+jobs:
+  colors:
+    if: github.repository == 'badartshoptest/badart-browser-checks' && github.event.repository.private == false && github.ref == 'refs/heads/qa/vita-colors-2026-12-25'
+    name: VITA colors ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [safari, iphone]
+    runs-on: macos-26
+    timeout-minutes: 18
+    env:
+      TARGET: ${{ matrix.target }}
+      CONSENT: necessary
+      IOS_BACKEND: native
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.13'
+      - run: python -m pip install --disable-pip-version-check -r requirements.txt
+      - run: sudo /usr/bin/safaridriver --enable
+      - name: Native iPhone Simulator
+        if: matrix.target == 'iphone'
+        run: python mobile_setup.py
+      - name: Seven finishes on three models, no checkout
+        run: |
+          python -u - <<'PY'
+          import re, time
+          from selenium.webdriver.support.ui import WebDriverWait
+          from selenium.webdriver.common.by import By
+          from check_shop import BASE, TARGET, create_driver, require
+          assert BASE=='https://www.badart-shop.de' and TARGET in ('safari','iphone')
+          d=create_driver()
+          try:
+              c=d.capabilities
+              print('Native',TARGET,c.get('browserName'),c.get('browserVersion'),c.get('platformName'),c.get('platformVersion'))
+              assert c['browserName'].lower()=='safari'
+              if TARGET=='iphone': assert c['platformName'].lower()=='ios'
+              else: d.set_window_size(1366,950)
+              d.set_page_load_timeout(55)
+              js=d.execute_script
+              wait=WebDriverWait(d,24,poll_frequency=0.3).until
+              d.get(BASE+'/gessi-vita')
+              def button(label):
+                  return js('return [...document.querySelectorAll("button")].find(b=>b.innerText.trim()===arguments[0]&&b.getClientRects().length)||null',label)
+              wait(lambda _:button('Datenschutzeinstellungen')).click()
+              wait(lambda _:len(d.find_elements(By.CSS_SELECTOR,'input[aria-label^="cookie-group-switch-"]'))==7)
+              groups=js('''const g=[...document.querySelectorAll('input[aria-label^="cookie-group-switch-"]')];
+                  return [g.length,g.filter(b=>b.checked&&b.disabled&&b.getAttribute('aria-label')==='cookie-group-switch-funktionale').length,g.filter(b=>b.checked&&!b.disabled).length,g.filter(b=>b.checked).length]''')
+              print('consent',groups)
+              assert groups==[7,1,0,1]
+              wait(lambda _:button('Nur erforderliche Cookies')).click()
+              wait(lambda _:not button('Nur erforderliche Cookies'))
+              urls=js('return [...document.querySelectorAll(".vv-shades a")].map(a=>a.href)')
+              assert len(set(urls))==len(urls)==21 and all(u.startswith(BASE+'/gessi-vita-gessi-multifunktionsspender-') for u in urls)
+              by_id={u[-8:]:u for u in urls}
+              finishes=['031','149','299','707','708','726','727']
+              def cents(txt): return int(''.join(re.findall('[0-9]',txt)))
+              def audit(sku,hot=False):
+                  wait(lambda _:d.current_url.split('#')[0]==by_id[sku] and js('return document.readyState==="complete" && !!document.querySelector("#ba-vita .bv-total strong")'))
+                  info=js('''const q=s=>document.querySelector(s), box=q('#ba-vita-colors'), a=[...box.querySelectorAll('a')], cur=a.filter(e=>e.hasAttribute('aria-current')), r=box.getBoundingClientRect();
+                      return {links:a.map(e=>e.href?e.href.split('#')[0]:location.href.split('#')[0]),
+                      selected:cur.length===1&&cur[0].title===box.querySelector('span').innerText.trim(),
+                      fits:r.left>=-1&&r.right<=innerWidth+1&&a.every(e=>{let b=e.getBoundingClientRect();return b.width>=32&&b.height>=43&&b.right<=innerWidth+1&&e.getAttribute('aria-label')===e.title&&e.firstChild.offsetWidth>=23}),
+                      colors:new Set(a.map(e=>e.firstChild.style.backgroundColor)).size, width:innerWidth,
+                      total:q('#ba-vita .bv-total strong').innerText, price:q('.product-detail-price').innerText,
+                      chosen:[...document.querySelectorAll('#ba-vita input:checked')].length,
+                      offer:q('.bv-ask').hash, article:q('h1').innerText.trim().slice(-8)}''')
+                  links=info.pop('links')
+                  assert links==[by_id[sku[:5]+s] for s in finishes], sku
+                  print('VITA',sku,info)
+                  assert info['article']==sku and info['fits'] and info['selected'] and info['colors']==7
+                  assert info['chosen']==int(hot) and info['offer']=='#vita-'+sku+'-'+str(int(hot))
+                  assert cents(info['total'])==cents(info['price'])+(heat if hot else 0)
+              for model in ('60720','60721','60722'):
+                  d.get(by_id[model+'708'])
+                  audit(model+'708')
+                  heat=cents(d.find_element(By.CSS_SELECTOR,'#ba-vita .bv-opt strong').text)
+                  assert heat>0
+                  d.find_element(By.CSS_SELECTOR,'#ba-vita .bv-opt').click()
+                  wait(lambda _:js('return document.querySelector(".bv-ask").hash.endsWith("-1")'))
+                  d.find_element(By.CSS_SELECTOR,'#ba-vita-colors a[title="Chrom"]').click()
+                  audit(model+'031',True)
+              print('VITA COLORS PASS',TARGET,'3 models, 3 finish changes, no cart, no checkout')
+          finally:
+              d.quit()
+          PY
