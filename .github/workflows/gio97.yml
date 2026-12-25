@@ -14,7 +14,7 @@ jobs:
       fail-fast: false
       matrix:
         target: [safari, iphone]
-    runs-on: macos-15-intel
+    runs-on: macos-15
     timeout-minutes: 20
     env:
       TARGET: ${{ matrix.target }}
@@ -35,7 +35,7 @@ jobs:
           python -m unittest -v test_mechanism
       - name: Enable Apple Safari driver
         run: sudo /usr/bin/safaridriver --enable
-      - name: Native iPhone Simulator (verified Intel setup)
+      - name: Native iPhone Simulator (Apple Safari)
         if: matrix.target == 'iphone'
         timeout-minutes: 9
         env:
