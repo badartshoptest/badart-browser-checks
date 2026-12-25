@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [iphone]
+        target: [safari]
     runs-on: macos-26
     timeout-minutes: 18
     env:
@@ -79,7 +79,14 @@ jobs:
               finishes=['031','149','299','707','708','726','727']
               def cents(txt): return int(''.join(re.findall('[0-9]',txt)))
               def audit(sku,hot=False):
-                  wait(lambda _:d.current_url.split('#')[0]==by_id[sku] and js('return document.readyState==="complete" && !!document.querySelector("#ba-vita .bv-total strong")'))
+                  def ready(_):
+                      try:
+                          return js('''return location.href.split('#')[0]===arguments[0] && document.readyState==='complete' && document.querySelector('h1')?.innerText.trim().endsWith(arguments[1]) && !!document.querySelector('#ba-vita .bv-total strong') && !!document.querySelector('#ba-vita-colors [aria-current]')''',by_id[sku],sku)
+                      except Exception:
+                          return False
+                  wait(ready)
+                  time.sleep(0.6)
+                  assert ready(d)
                   info=js('''const q=s=>document.querySelector(s), box=q('#ba-vita-colors'), a=[...box.querySelectorAll('a')], cur=a.filter(e=>e.hasAttribute('aria-current')), r=box.getBoundingClientRect();
                       return {links:a.map(e=>e.href?e.href.split('#')[0]:location.href.split('#')[0]),
                       selected:cur.length===1&&cur[0].title===box.querySelector('span').innerText.trim(),
