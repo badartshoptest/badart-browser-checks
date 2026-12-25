@@ -71,7 +71,10 @@ jobs:
                   return [g.length,g.filter(b=>b.checked&&b.disabled&&b.getAttribute('aria-label')==='cookie-group-switch-funktionale').length,g.filter(b=>b.checked&&!b.disabled).length,g.filter(b=>b.checked).length]''')
               print('consent',groups)
               assert groups==[7,1,0,1]
-              wait(lambda _:button('Nur erforderliche Cookies')).click()
+              wait(lambda _:button('Nur erforderliche Cookies'))
+              time.sleep(0.7)
+              js('''const a=[...document.querySelectorAll('button')].filter(b=>b.innerText.trim()==='Nur erforderliche Cookies'&&b.getClientRects().length);if(a.length!==1)throw Error('consent');a[0].click()''')
+              time.sleep(1.2)
               wait(lambda _:not button('Nur erforderliche Cookies'))
               urls=js('return [...document.querySelectorAll(".vv-shades a")].map(a=>a.href)')
               assert len(set(urls))==len(urls)==21 and all(u.startswith(BASE+'/gessi-vita-gessi-multifunktionsspender-') for u in urls)
@@ -101,14 +104,19 @@ jobs:
                   assert info['article']==sku and info['fits'] and info['selected'] and info['colors']==7
                   assert info['chosen']==int(hot) and info['offer']=='#vita-'+sku+'-'+str(int(hot))
                   assert cents(info['total'])==cents(info['price'])+(heat if hot else 0)
+              def tap(selector):
+                  element=d.find_element(By.CSS_SELECTOR,selector)
+                  js('arguments[0].scrollIntoView({block:"center",behavior:"instant"})',element)
+                  time.sleep(0.7)
+                  element.click()
               for model in ('60720','60721','60722'):
                   d.get(by_id[model+'708'])
                   audit(model+'708')
                   heat=cents(d.find_element(By.CSS_SELECTOR,'#ba-vita .bv-opt strong').text)
                   assert heat>0
-                  d.find_element(By.CSS_SELECTOR,'#ba-vita .bv-opt').click()
+                  tap('#ba-vita .bv-opt')
                   wait(lambda _:js('return document.querySelector(".bv-ask").hash.endsWith("-1")'))
-                  d.find_element(By.CSS_SELECTOR,'#ba-vita-colors a[title="Chrom"]').click()
+                  tap('#ba-vita-colors a[title="Chrom"]')
                   audit(model+'031',True)
               print('VITA COLORS PASS',TARGET,'3 models, 3 finish changes, no cart, no checkout')
           finally:
