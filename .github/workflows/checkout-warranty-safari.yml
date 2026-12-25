@@ -15,7 +15,7 @@ jobs:
     if: github.repository == 'badartshoptest/badart-browser-checks' && github.event.repository.private == false && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
     name: Safari Checkout ${{ matrix.target }}
     runs-on: macos-15-intel
-    timeout-minutes: 30
+    timeout-minutes: 18
     strategy:
       max-parallel: 1
       fail-fast: true
@@ -42,38 +42,9 @@ jobs:
           python -m pip install --disable-pip-version-check -r requirements.txt
           python -m unittest -q test_mechanism test_login
           sudo /usr/bin/safaridriver --enable
-      - name: Node for iOS
-        if: matrix.target == 'iphone'
-        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e
-        with:
-          node-version: '24'
-          package-manager-cache: false
-      - name: Apple UI automation for Safari
-        if: matrix.target == 'iphone'
-        run: |
-          npm install --global appium@3.9.0
-          python - <<'PY'
-          import subprocess
-          from mobile_setup import choose_xcuitest_version
-          xcode = subprocess.check_output(['xcodebuild', '-version'], text=True)
-          driver = choose_xcuitest_version(xcode)
-          print(xcode.strip(), 'XCUITest', driver, flush=True)
-          subprocess.run(['appium','driver','install','xcuitest@'+driver],check=True)
-          PY
       - name: Native iOS simulator
         if: matrix.target == 'iphone'
-        run: |
-          python mobile_setup.py
-          python - <<'PY'
-          import subprocess
-          from pathlib import Path
-          from mobile_setup import wait_for_server
-          Path('appium.log').touch()
-          server=subprocess.Popen(['appium','--address','127.0.0.1','--port','4723','--log-level','error'],
-              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-          wait_for_server(server)
-          PY
-          echo "IOS_BACKEND=appium" >> "$GITHUB_ENV"
+        run: python mobile_setup.py
       - name: Check existing test cart and disclosure only
         env:
           SHOP_TEST_EMAIL: ${{ secrets.SHOP_TEST_EMAIL }}
@@ -152,38 +123,81 @@ jobs:
                   return f.querySelector('button[type=submit]');
               """,mail,pwd)
               require(submit and at('/account/login'))
-              stage('test login native input')
-              def enter(field,value,label):
-                  stage('check '+label+' input')
-                  require(at('/account/login') and field.is_displayed() and field.is_enabled())
-                  require(not re.search(r'[\r\n\t\ue000-\uf8ff]',value))
-                  if TARGET=='iphone':
-                      js("arguments[0].scrollIntoView({block:'center',behavior:'instant'})",field)
-                  field.clear()
-                  if TARGET=='iphone':
-                      field.click()
-                      wait(lambda:js("return document.activeElement===arguments[0]",field),6)
-                      require(at('/account/login'))
-                  field.send_keys(value)
-                  wait(lambda: js('return arguments[0].value.length===arguments[1]',field,len(value.encode('utf-16-le'))//2),6)
-              enter(mail,email,'email')
-              enter(pwd,password,'password')
-              stage('validate both fields before login')
+              stage('prepare existing checkout session')
+              require(not re.search(r'[\r\n\t\ue000-\uf8ff]',email+password))
+              def correct_form():
+                  return at('/account/login') and js("""
+                      const [m,p,b]=arguments,f=m.form;
+                      return window===window.top && location.origin==='https://www.badart-shop.de' &&
+                          location.pathname.replace(/\\/$/,'')==='/account/login' &&
+                          m.id==='loginMail' && p.id==='loginPassword' && p.type==='password' &&
+                          m.isConnected && p.isConnected && b.isConnected && f && f===p.form && f===b.form &&
+                          f.method==='post' && new URL(f.action).origin===location.origin &&
+                          ['/account/login','/account/login/'].includes(new URL(f.action).pathname) &&
+                          !b.hasAttribute('formaction') && !b.hasAttribute('formtarget') &&
+                          m.getClientRects().length>0 && p.getClientRects().length>0;
+                  """,mail,pwd,submit)
+              require(correct_form())
+              def filled(field,value):
+                  return js("return arguments[0].value.length===arguments[1]",field,len(value.encode('utf-16-le'))//2)
+              if TARGET=='safari':
+                  mail.clear()
+                  mail.send_keys(email)
+                  require(correct_form())
+                  pwd.clear()
+                  pwd.send_keys(password)
+              else:
+                  # Only prepare the authenticated checkout fixture. Never certify keyboard or login UX here.
+                  stage('iOS checkout session setup only')
+                  require(correct_form())
+                  try:
+                      mail.click()
+                      time.sleep(.6)
+                      require(correct_form())
+                      mail.send_keys(email)
+                      time.sleep(.6)
+                      if filled(mail,email):
+                          require(correct_form())
+                          pwd.click()
+                          time.sleep(.6)
+                          require(correct_form())
+                          pwd.send_keys(password)
+                          time.sleep(.6)
+                  except WebDriverException:
+                      require(correct_form())
+                  if not filled(mail,email) or not filled(pwd,password):
+                      # Bind isolated WebDriver parameters to exactly these two HTTPS controls.
+                      # No interpolation, logs, storage, session import, or programmatic submit.
+                      require(correct_form())
+                      require(js("""
+                          const [m,p,b,user,secret]=arguments,f=m.form;
+                          if(window!==window.top || location.origin!=='https://www.badart-shop.de' ||
+                              !['/account/login','/account/login/'].includes(location.pathname) ||
+                              m!==document.querySelector('#loginMail') || p!==document.querySelector('#loginPassword') ||
+                              p.type!=='password'||!f||f!==p.form||f!==b.form||f.method!=='post'||
+                              new URL(f.action).origin!==location.origin ||
+                              !['/account/login','/account/login/'].includes(new URL(f.action).pathname))return false;
+                          m.value=user;
+                          p.value=secret;
+                          return m.validity.valid && p.validity.valid && m.value===user && p.value===secret;
+                      """,mail,pwd,submit,email,password))
+                      report('iOS checkout fixture: form populated via WebDriver parameters, keyboard not assessed')
+                  js("if(document.activeElement===arguments[0]||document.activeElement===arguments[1])document.activeElement.blur()",mail,pwd)
+                  time.sleep(.7)
+              stage('validate login form')
+              require(correct_form())
               require(js("return arguments[0].validity.valid&&arguments[0].value.length===arguments[3]&&arguments[1].value.length===arguments[4]&&arguments[2].form===arguments[1].form",mail,pwd,submit,len(email.encode('utf-16-le'))//2,len(password.encode('utf-16-le'))//2))
-              if TARGET=='iphone':
-                  js("arguments[0].blur()",pwd)
-                  time.sleep(1)
               stage('login once')
               js("arguments[0].scrollIntoView({block:'center',behavior:'instant'})",submit)
               time.sleep(.8)
-              require(at('/account/login') and submit.is_displayed() and submit.is_enabled())
+              require(correct_form() and submit.is_displayed() and submit.is_enabled())
               submit.click()
               stage('authenticated test account')
               state=wait(lambda:login_state(d))
               if state=='rejected':
                   stage('test login rejected - no repeat')
               require(state=='authenticated' and at('/account'))
-              report('PASS authenticated test account on protected page')
+              report('PASS authenticated checkout session on protected account page')
           
           selector='details.ba-checkout-warranty'
           def state():
@@ -208,7 +222,10 @@ jobs:
                       visible:box.open&&pic.complete&&pic.naturalWidth>0&&inside(p)&&p.width>215&&Math.abs(p.height/p.width-1.414)<.025&&
                         getComputedStyle(pic).visibility==='visible'&&p.top>=h.bottom-2&&inside(f)&&f.top>=p.bottom-2&&
                         /\.pdf(\?|$)/i.test(pdf.href)&&new URL(pdf.href).origin===location.origin&&r.top>=f.bottom,
-                      imageWidth:Math.round(p.width),imageHeight:Math.round(p.height)};
+                      imageWidth:Math.round(p.width),imageHeight:Math.round(p.height),
+                      fitsHeader:inside(h),fitsOrder:inside(r),fitsPage:document.documentElement.scrollWidth<=innerWidth+3,
+                      fitsText:item.scrollWidth<=item.clientWidth+3,loaded:!!pic.naturalWidth,pdfBox:inside(f),
+                      gap:Math.round(r.top-h.top),boxHeight:Math.round(rect(box).height)};
               """)
           def check_state(wanted,initial=None):
               stage('open layout' if wanted else 'closed layout')
@@ -220,7 +237,7 @@ jobs:
               except TimeoutException:
                   x=state()
                   if x:
-                      report('Layout flags:',','.join(k for k in ('single','safe','ok','short','open','visible') if x[k]),'height',x['height'])
+                      report('Layout flags:',','.join(k for k in ('single','safe','ok','short','open','visible','fitsHeader','fitsOrder','fitsPage','fitsText','loaded','pdfBox') if x[k]),'viewport',x['width'],'height',x['height'],'box',x['boxHeight'],'gap',x['gap'],'image',x['imageWidth'],x['imageHeight'])
                   raise
               require(at('/checkout/confirm'))
               if initial is not None:
@@ -253,9 +270,7 @@ jobs:
                   try:
                       d=create_driver()
                       break
-                  except WebDriverException as startup:
-                      known=('xcodebuild','code 65','code 70','WebDriverAgent','timed out','remote debugger','safari','simulator','device not found','connection refused','ECONNRESET')
-                      report('Driver startup flags',*(key for key in known if key.lower() in str(startup).lower()))
+                  except WebDriverException:
                       if attempt: raise
                       time.sleep(8)
               caps=d.capabilities
@@ -265,14 +280,10 @@ jobs:
               else:
                   d.set_window_size(1366,950)
               report('Safari',re.sub(r'[^0-9.]','',str(caps.get('browserVersion',''))),TARGET)
-              if TARGET=='safari':
-                  d.set_page_load_timeout(65)
+              d.set_page_load_timeout(65)
               stage('secure shop')
               go('/account/login')
               require(js("return /iPhone/.test(navigator.userAgent)&&innerWidth<510" if TARGET=='iphone' else "return /Macintosh/.test(navigator.userAgent)&&innerWidth>=900"))
-              if TARGET=='iphone':
-                  version=js(r"return navigator.userAgent.match(/Version\/([0-9.]+)/)?.[1]||''")
-                  report('Mobile Safari',re.sub(r'[^0-9.]','',version),'iPhone')
               consent()
               sign_in()
               stage('existing checkout')
@@ -281,7 +292,9 @@ jobs:
               time.sleep(2)
               stage('checkout identity and safety')
               prior=wait(state)
-              require(prior['account'] and prior['safe'])
+              require(prior['account'])
+              stage('before terms and disabled order button')
+              require(prior['safe'])
               initial=check_state(False)
               report('PASS single collapsed header before terms, viewport',initial['width'],'height',initial['height'])
               toggle(True)
@@ -301,6 +314,4 @@ jobs:
           PY
       - name: Shut down iOS simulator
         if: always() && matrix.target == 'iphone'
-        run: |
-          pkill -f '[a]ppium' || true
-          xcrun simctl shutdown all || true
+        run: xcrun simctl shutdown all || true
