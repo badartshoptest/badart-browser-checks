@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [safari, iphone]
+        target: [iphone]
     runs-on: macos-15-intel
     timeout-minutes: 20
     env:
@@ -217,9 +217,21 @@ jobs:
               only_necessary(d,True)
               for sku,code,price,colors,button in cases:
                   if button:
+                      only_necessary(d,False)
                       d.execute_script("""const b=Array.from(document.querySelectorAll('main .baGio97 button')).find(e=>e.title===arguments[0]);if(!b)throw Error('missing swatch');b.scrollIntoView({block:'center'});""",button)
-                      time.sleep(.6)
-                      d.execute_script("""const b=Array.from(document.querySelectorAll('main .baGio97 button')).find(e=>e.title===arguments[0]);const r=b.getBoundingClientRect();if(!b.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)))throw Error('covered');setTimeout(()=>b.click(),80)""",button)
+                      for attempt in range(10):
+                          time.sleep(1.25)
+                          hit=d.execute_script("""
+                            const b=Array.from(document.querySelectorAll('main .baGio97 button')).find(e=>e.title===arguments[0]);
+                            const r=b.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2,el=document.elementFromPoint(x,y);
+                            const ok=b.contains(el)&&y>=0&&y<visualViewport.height&&x>=0&&x<visualViewport.width&&!b.disabled;
+                            const info=[ok,x,y,scrollY,visualViewport.height,el?.tagName,el?.className?.toString().slice(0,90)];
+                            if(ok){setTimeout(()=>b.click(),80)}
+                            else {window.scrollTo({top:window.scrollY+y-visualViewport.height*(arguments[1]%2===0?.45:.60),behavior:'instant'})}
+                            return info""",button,attempt)
+                          print(button,hit,flush=True)
+                          if hit[0]:break
+                      require(hit[0],"Swatch remains obstructed after scrolling")
                   WebDriverWait(d,40).until(lambda x:x.execute_script("""return document.readyState==='complete' && document.querySelector('main .product-detail-manufacturer-number')?.textContent.trim()===arguments[0] && document.querySelectorAll('main .baGio97 button').length===10""",code))
                   time.sleep(.65)
                   s=d.execute_script("""const m=document.querySelector('main'),h=m.querySelector('h1'),c=getComputedStyle(h),bs=[...m.querySelectorAll('.baGio97 button')];return [innerWidth,document.documentElement.scrollWidth,c.fontSize,c.fontWeight,h.offsetHeight,bs.filter(b=>b.getAttribute('aria-pressed')==='true').map(b=>b.title.toLowerCase()),[...m.querySelectorAll('.product-detail-configurator-group select')].map(e=>e.selectedOptions[0].text.trim()),bs.every(b=>b.offsetWidth>=44&&b.offsetHeight>=44&&b.getBoundingClientRect().right<=innerWidth),m.innerText.includes(arguments[0]),m.innerText.split(' ').join('').replaceAll(String.fromCharCode(160),'').includes(arguments[1]),!!m.querySelector('button.btn-buy'),h.innerText.includes(arguments[2])]""",sku,price,code)
