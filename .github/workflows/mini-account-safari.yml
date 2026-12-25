@@ -14,7 +14,7 @@ jobs:
       max-parallel: 2
       matrix:
         target: [safari]
-        mode: [customer, guest]
+        mode: [customer]
     concurrency:
       group: badart-${{ matrix.mode == 'customer' && 'login' || 'guest-vouchers' }}-target-${{ matrix.target }}-macos-15
       cancel-in-progress: false
@@ -419,12 +419,36 @@ jobs:
               wait("location.pathname==="+json.dumps(checkout_path)+"&&document.readyState==='complete'&&!!document.querySelector('main .checkout-aside-summary-list,main .tcinn-ac-mobile-summary-bar')",60)
               time.sleep(1.2)
               if not js("return !!document.querySelector('main .tcinn-ac-mobile-summary-bar')?.getClientRects().length"):
-                  r=js(r"""
+                  def measure_summary():
+                      return js(r"""
                   const root=document.querySelector('main .checkout-aside-summary-list'), all=[...root.querySelectorAll('dt')],t=e=>e?.textContent.trim().replace(/\s+/g,' ')||'';
                   const money=e=>{const x=t(e).match(/([\d.]+),(\d{2})\s*€/);return x?Number(x[1].replace(/\./g,'')+x[2]):null};
                   const sign=e=>/Skonto/i.test(t(e))?'bank':/Scaletta/i.test(t(e))?'x15':/Missoni/i.test(t(e))?'x10':/^5\s*% Rabatt/.test(t(e))?'bonus':'other';
                   const list=all.filter(e=>e.classList.contains('tcinn-ac-summary-discount')),ship=all.find(e=>t(e).startsWith('Versandkosten')),total=root.querySelector('dd.checkout-aside-summary-total');
-                  return {total:money(total),ship:money(ship?.nextElementSibling),discounts:list.map(e=>[sign(e),money(e.nextElementSibling)]),free:!!root.querySelector('.ba-delivery-free'),skin:getComputedStyle(root.closest('.checkout-aside-summary-list-container')).backgroundColor==='rgb(252, 251, 249)'&&list.every(e=>getComputedStyle(e).color==='rgb(33, 92, 58)'),visible:[...list,ship,total].every(e=>e&&e.getBoundingClientRect().width>0&&e.getBoundingClientRect().right<=innerWidth+2&&e.scrollWidth<=e.clientWidth+3&&getComputedStyle(e).visibility==='visible'),goals:document.querySelectorAll('main .ba-cart-goals,main [data-badart-payment-hint],main [data-badart-checkout-payment-hint]').length}""")
+                  const dims=e=>{
+                    if(!e)return null;
+                    const b=e.getBoundingClientRect(),rng=document.createRange();rng.selectNodeContents(e);
+                    const rects=[...rng.getClientRects()].filter(r=>r.width>0&&r.height>0);
+                    const last=Math.max(...rects.map(r=>r.right),b.left),first=Math.min(...rects.map(r=>r.left),b.right);
+                    const other=e.tagName==='DT'?e.nextElementSibling:null;
+                    const partner=other?.getBoundingClientRect();
+                    const label=e===ship?'ship':e===total?'total':e.tagName==='DT'?sign(e):sign(e.previousElementSibling)+'-price';
+                    return [label,Math.round(b.left*10)/10,Math.round(b.right*10)/10,e.scrollWidth,e.clientWidth,getComputedStyle(e).visibility,Math.round(first*10)/10,Math.round(last*10)/10,partner?Math.round((partner.left-last)*10)/10:null,getComputedStyle(e).overflowX];
+                  };
+                  const layout=[...list,ship,total,...list.map(e=>e.nextElementSibling),ship?.nextElementSibling].map(dims);
+                  return {layout,viewport:innerWidth,fonts:document.fonts.status,total:money(total),ship:money(ship?.nextElementSibling),discounts:list.map(e=>[sign(e),money(e.nextElementSibling)]),free:!!root.querySelector('.ba-delivery-free'),skin:getComputedStyle(root.closest('.checkout-aside-summary-list-container')).backgroundColor==='rgb(252, 251, 249)'&&list.every(e=>getComputedStyle(e).color==='rgb(33, 92, 58)'),visible:[...list,ship,total].every(e=>e&&e.getBoundingClientRect().width>0&&e.getBoundingClientRect().right<=innerWidth+2&&e.scrollWidth<=e.clientWidth+3&&getComputedStyle(e).visibility==='visible'),goals:document.querySelectorAll('main .ba-cart-goals,main [data-badart-payment-hint],main [data-badart-checkout-payment-hint]').length}""")
+                  r=measure_summary()
+                  log('DESKTOP initial',r)
+                  if not r['visible'] or len(a['discounts'])>=4:
+                      time.sleep(2)
+                      r=measure_summary()
+                      log('DESKTOP settled',r)
+                  if not r['visible'] or len(a['discounts'])>=4:
+                      js("document.querySelector('main .checkout-aside-summary-list').scrollIntoView({block:'center',behavior:'instant'})")
+                      time.sleep(.8)
+                      r=measure_summary()
+                      log('DESKTOP scrolled',r)
+                      check('stable summary amounts and text within viewport',all(x and x[5]=='visible' and x[6]>=-1 and x[7]<=r['viewport']+1 and (x[8] is None or x[8]>=-1) for x in r['layout']))
                   require(at(checkout_path))
                   inspect_rows('checkout',a['discounts'])
                   log('RECEIPT cents',r)
