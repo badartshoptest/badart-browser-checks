@@ -63,7 +63,6 @@ jobs:
           from selenium.webdriver.support.ui import WebDriverWait
           from selenium.common.exceptions import WebDriverException, StaleElementReferenceException, TimeoutException
           from check_shop import BASE, TARGET, create_driver
-          from check_login import login_state
           from pathlib import Path
           
           email = os.environ.pop('SHOP_TEST_EMAIL', '')
@@ -144,8 +143,6 @@ jobs:
                           m.getClientRects().length>0 && p.getClientRects().length>0;
                   """,mail,pwd,submit)
               require(correct_form())
-              def filled(field,value):
-                  return js("return arguments[0].value.length===arguments[1]",field,len(value.encode('utf-16-le'))//2)
               if TARGET=='safari':
                   mail.clear()
                   mail.send_keys(email)
@@ -156,40 +153,26 @@ jobs:
                   # Only prepare the authenticated checkout fixture. Never certify keyboard or login UX here.
                   stage('iOS checkout session setup only')
                   require(correct_form())
-                  try:
-                      mail.click()
-                      time.sleep(.6)
-                      require(correct_form())
-                      mail.send_keys(email)
-                      time.sleep(.6)
-                      if filled(mail,email):
-                          require(correct_form())
-                          pwd.click()
-                          time.sleep(.6)
-                          require(correct_form())
-                          pwd.send_keys(password)
-                          time.sleep(.6)
-                  except WebDriverException:
-                      require(correct_form())
-                  if not filled(mail,email) or not filled(pwd,password):
-                      # Bind isolated WebDriver parameters to exactly these two HTTPS controls.
-                      # No interpolation, logs, storage, session import, or programmatic submit.
-                      require(correct_form())
-                      require(js("""
-                          const [m,p,b,user,secret]=arguments,f=m.form;
-                          if(window!==window.top || location.origin!=='https://www.badart-shop.de' ||
-                              !['/account/login','/account/login/'].includes(location.pathname) ||
-                              m!==document.querySelector('#loginMail') || p!==document.querySelector('#loginPassword') ||
-                              p.type!=='password'||!f||f!==p.form||f!==b.form||f.method!=='post'||
-                              new URL(f.action).origin!==location.origin ||
-                              !['/account/login','/account/login/'].includes(new URL(f.action).pathname))return false;
-                          m.value=user;
-                          p.value=secret;
-                          return m.validity.valid && p.validity.valid && m.value===user && p.value===secret;
-                      """,mail,pwd,submit,email,password))
-                      report('iOS checkout fixture: form populated via WebDriver parameters, keyboard not assessed')
-                  js("if(document.activeElement===arguments[0]||document.activeElement===arguments[1])document.activeElement.blur()",mail,pwd)
-                  time.sleep(.7)
+                  # Bind isolated WebDriver parameters to exactly these two HTTPS controls.
+                  # No interpolation, value logging, storage, session import or skipped validation.
+                  require(correct_form())
+                  require(js("""
+                      const [m,p,b,user,secret]=arguments,f=m.form;
+                      if(window!==window.top || location.origin!=='https://www.badart-shop.de' ||
+                          !['/account/login','/account/login/'].includes(location.pathname) ||
+                          m!==document.querySelector('#loginMail') || p!==document.querySelector('#loginPassword') ||
+                          p.type!=='password'||!f||f!==p.form||f!==b.form||f.method!=='post'||
+                          new URL(f.action).origin!==location.origin ||
+                          !['/account/login','/account/login/'].includes(new URL(f.action).pathname))return false;
+                      m.value=user;
+                      p.value=secret;
+                      for(const field of [m,p]) {
+                          field.dispatchEvent(new Event('input',{bubbles:true}));
+                          field.dispatchEvent(new Event('change',{bubbles:true}));
+                      }
+                      return m.validity.valid && p.validity.valid && m.value===user && p.value===secret;
+                  """,mail,pwd,submit,email,password))
+                  report('iOS checkout fixture: form populated via WebDriver parameters, keyboard not assessed')
               stage('validate login form')
               require(correct_form())
               require(js("return arguments[0].validity.valid&&arguments[0].value.length===arguments[3]&&arguments[1].value.length===arguments[4]&&arguments[2].form===arguments[1].form",mail,pwd,submit,len(email.encode('utf-16-le'))//2,len(password.encode('utf-16-le'))//2))
@@ -197,13 +180,58 @@ jobs:
               js("arguments[0].scrollIntoView({block:'center',behavior:'instant'})",submit)
               time.sleep(.8)
               require(correct_form() and submit.is_displayed() and submit.is_enabled())
-              submit.click()
+              if TARGET=='safari':
+                  submit.click()
+              else:
+                  # Only the shop login button can be activated. Observe actual form submission.
+                  sent=js("""
+                      const [m,p,b]=arguments,f=m.form;
+                      if(location.origin!=='https://www.badart-shop.de'||!['/account/login','/account/login/'].includes(location.pathname)||
+                         !f||f.method!=='post'||new URL(f.action).origin!==location.origin||
+                         !['/account/login','/account/login/'].includes(new URL(f.action).pathname)||
+                         f!==p.form||f!==b.form||b.tagName!=='BUTTON'||b.type!=='submit'||b.disabled||
+                         b.hasAttribute('formaction')||!f.checkValidity())return false;
+                      let observed=false;
+                      f.addEventListener('submit',()=>{observed=true},{once:true,capture:true});
+                      b.click();
+                      return observed;
+                  """,mail,pwd,submit)
+                  report('Login submit event observed',bool(sent))
               stage('authenticated test account')
-              state=wait(lambda:login_state(d))
-              if state=='rejected':
+              def proof():
+                  if at('/account'):
+                      positive=js(r"""
+                          const text=document.body?.innerText||'';
+                          return !!document.querySelector('a[href*="/account/logout"]') ||
+                            (/hier haben sie direkten zugriff auf ihre profilinformationen/i.test(text) &&
+                             /BADART\s+Testkunde/i.test(text));
+                      """)
+                      if positive:
+                          return 'authenticated'
+                  if at('/account/login') and js("return /kein account mit den angegebenen zugangsdaten/i.test(document.body.innerText)"):
+                      return 'rejected'
+                  if at('/checkout/confirm') and js("""return !!document.querySelector('a[href*="/account/logout"]')"""):
+                      return 'authenticated'
+                  return False
+              try:
+                  result=wait(proof,55)
+              except TimeoutException:
+                  route=next((k for k in ('/account','/account/login','/checkout/confirm','/checkout/cart','/account/recover') if at(k)),'other')
+                  report('Missing proof on',route)
+                  if route!='other':
+                      flags=js("""
+                          const t=document.body.innerText;
+                          return {login:!!document.querySelector('#loginMail'),alert:!!document.querySelector('.alert-danger'),
+                              denied:/403 forbidden|checking your browser|access denied/i.test(t),
+                              overview:/hier haben sie direkten zugriff/i.test(t),
+                              logout:!!document.querySelector('a[href*="/account/logout"]')};
+                      """)
+                      report('Page flags',','.join(k for k in flags if flags[k]))
+                  raise
+              if result=='rejected':
                   stage('test login rejected - no repeat')
-              require(state=='authenticated' and at('/account'))
-              report('PASS authenticated checkout session on protected account page')
+              require(result=='authenticated' and (at('/account') or at('/checkout/confirm')))
+              report('PASS authenticated session: protected page and account evidence')
           
           selector='details.ba-checkout-warranty'
           def state():
@@ -265,8 +293,26 @@ jobs:
                           s.parentElement.matches('details.ba-checkout-warranty')&&!s.closest('form')&&!!hit&&s.contains(hit);
                   """,head,opening)
               wait(ready,10)
+              def changed():
+                  return js("return arguments[0].parentElement.open===arguments[1]",head,opening)
+              js("arguments[0].addEventListener('click',()=>arguments[0].dataset.testHit='1',{once:true});delete arguments[0].dataset.testHit",head)
               head.click()
-              wait(lambda:js("return arguments[0].parentElement.open===arguments[1]",head,opening),8)
+              try:
+                  wait(changed,7)
+              except TimeoutException:
+                  require(TARGET=='iphone' and ready() and at('/checkout/confirm'))
+                  require(js("return !arguments[0].dataset.testHit",head))
+                  stage('iOS touch on summary')
+                  from selenium.webdriver.common.actions.action_builder import ActionBuilder
+                  from selenium.webdriver.common.actions.pointer_input import PointerInput
+                  touch=ActionBuilder(d,mouse=PointerInput('touch','finger'))
+                  touch.pointer_action.move_to(head)
+                  touch.pointer_action.pointer_down()
+                  touch.pointer_action.pause(.12)
+                  touch.pointer_action.pointer_up()
+                  require(ready())
+                  touch.perform()
+                  wait(changed,8)
               time.sleep(.6)
           try:
               stage('protected test credentials available')
@@ -295,7 +341,8 @@ jobs:
               consent()
               sign_in()
               stage('existing checkout')
-              go('/checkout/confirm')
+              if not at('/checkout/confirm'):
+                  go('/checkout/confirm')
               wait(lambda:js("return !!document.querySelector('details.ba-checkout-warranty > summary')"))
               time.sleep(2)
               stage('checkout identity and safety')
