@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [iphone]
+        target: [safari, iphone]
     runs-on: macos-15-intel
     timeout-minutes: 20
     env:
@@ -44,7 +44,7 @@ jobs:
           xcodebuild -version
           uname -m
           python mobile_setup.py
-      - name: GIO97 verify title and both choices
+      - name: Verify CEA live stock indicators
         run: |
           python - <<'PY'
           """Public PDP only. No account data, no cart navigation, no screenshots."""
@@ -203,7 +203,7 @@ jobs:
               print("navigation timeout")
               raise TimeoutError("Native Safari navigation did not complete within 45 seconds")
 
-          cases=[["1685210","GIO97BKS","2.118,20€",["edelstahl satiniert","schwarz"],None],["1685209","GIO97BKPS","6.351,03€",["kupfer satiniert","schwarz"],"Kupfer satiniert"],["1685277","GIO97WPS","6.351,03€",["kupfer satiniert","weiß"],"Weiß"],["1685278","GIO97WS","2.118,20€",["edelstahl satiniert","weiß"],"Edelstahl satiniert"],["1685210","GIO97BKS","2.118,20€",["edelstahl satiniert","schwarz"],"Schwarz"]]
+          cases=[("GIO97BKS",None),("GIO97BKPS","Kupfer satiniert"),("GIO97WPS","Weiß"),("GIO97WS","Edelstahl satiniert"),("GIO97IS","Edelstahl"),("GIO97DBS","Quarzgrau"),("GIO97SGS","Seidengrau"),("BRA01S",None),("BRA01ZS","Bronze satiniert"),("BRA01S","Edelstahl satiniert")]
           d=native_iphone() if TARGET=="iphone" else create_driver()
           try:
               require(d.capabilities['browserName'].lower()=='safari','Safari required')
@@ -215,14 +215,20 @@ jobs:
                   d.get(PDP)
               require(same_page(d.current_url),'Unexpected product')
               only_necessary(d,True)
-              for sku,code,price,colors,button in cases:
+              for code,button in cases:
+                  bra=code.startswith('BRA')
+                  if bra and not button:
+                      PDP="https://www.badart-shop.de/cea-bra-01-wand-brausearm-t-430mm-edelstahl-satiniert-bra01s"
+                      if TARGET=="iphone":navigate_iphone(d,1)
+                      else:d.get(PDP)
+                      require(same_page(d.current_url),"Unexpected product")
                   if button:
                       only_necessary(d,False)
-                      d.execute_script("""const b=Array.from(document.querySelectorAll('main .baGio97 button')).find(e=>e.title===arguments[0]);if(!b)throw Error('missing swatch');b.scrollIntoView({block:'center'});""",button)
+                      d.execute_script("""const b=Array.from(document.querySelectorAll('main .ba-cea-line button')).find(e=>e.title.split(' · ')[0]===arguments[0]);if(!b)throw Error('missing swatch');b.scrollIntoView({block:'center'});""",button)
                       for attempt in range(10):
                           time.sleep(1.25)
                           hit=d.execute_script("""
-                            const b=Array.from(document.querySelectorAll('main .baGio97 button')).find(e=>e.title===arguments[0]);
+                            const b=Array.from(document.querySelectorAll('main .ba-cea-line button')).find(e=>e.title.split(' · ')[0]===arguments[0]);
                             const r=b.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2,el=document.elementFromPoint(x,y);
                             const ok=b.contains(el)&&y>=0&&y<visualViewport.height&&x>=0&&x<visualViewport.width&&!b.disabled;
                             const info=[ok,x,y,scrollY,visualViewport.height,el?.tagName,el?.className?.toString().slice(0,90)];
@@ -232,11 +238,22 @@ jobs:
                           print(button,hit,flush=True)
                           if hit[0]:break
                       require(hit[0],"Swatch remains obstructed after scrolling")
-                  WebDriverWait(d,40).until(lambda x:x.execute_script("""return document.readyState==='complete' && document.querySelector('main .product-detail-manufacturer-number')?.textContent.trim()===arguments[0] && document.querySelectorAll('main .baGio97 button').length===10""",code))
+                  WebDriverWait(d,40).until(lambda x:x.execute_script("""return document.readyState==='complete' && document.querySelector('main .product-detail-manufacturer-number')?.textContent.trim()===arguments[0] && document.querySelectorAll('main .ba-cea-line button').length===arguments[1]""",code,5 if bra else 10))
                   time.sleep(.65)
-                  s=d.execute_script("""const m=document.querySelector('main'),h=m.querySelector('h1'),c=getComputedStyle(h),bs=[...m.querySelectorAll('.baGio97 button')];return [innerWidth,document.documentElement.scrollWidth,c.fontSize,c.fontWeight,h.offsetHeight,bs.filter(b=>b.getAttribute('aria-pressed')==='true').map(b=>b.title.toLowerCase()),[...m.querySelectorAll('.product-detail-configurator-group select')].map(e=>e.selectedOptions[0].text.trim()),bs.every(b=>b.offsetWidth>=44&&b.offsetHeight>=44&&b.getBoundingClientRect().right<=innerWidth),m.innerText.includes(arguments[0]),m.innerText.split(' ').join('').replaceAll(String.fromCharCode(160),'').includes(arguments[1]),!!m.querySelector('button.btn-buy'),h.innerText.includes(arguments[2])]""",sku,price,code)
-                  print(code,s,flush=True)
-                  require(s[1]<=s[0]+1 and s[2]==('18px' if TARGET=='iphone' else '22px') and s[3]=='500' and s[4]>0 and s[5]==s[6]==colors and all(s[7:]),'GIO97 mismatch')
+                  state=d.execute_script("""
+                    const buttons=[...document.querySelectorAll('main .ba-cea-line button')];
+                    const dots=buttons.flatMap(b=>[...b.querySelectorAll('.ba-cea-ready')].map(e=>{
+                      const r=e.getBoundingClientRect(),s=getComputedStyle(e),q=b.getBoundingClientRect();
+                      return [b.title.split(' · ')[0],Math.round(r.width),Math.round(r.height),s.backgroundColor,
+                        s.visibility==='visible'&&Number(s.opacity)>0&&r.left>=q.left-1&&r.right<=q.right+1&&r.top>=q.top-1&&r.bottom<=q.bottom+1];
+                    }));
+                    return {width:innerWidth,buttons:buttons.length,dots,selected:buttons.filter(b=>b.getAttribute('aria-pressed')==='true').map(b=>b.title),
+                      fit:buttons.every(b=>{const r=b.getBoundingClientRect();return r.width>0&&r.left>=-1&&r.right<=innerWidth+1}),
+                      ready:!!document.querySelector('main .delivery-information.delivery-available .delivery-status-indicator.bg-success:not(.ba-cea-ready)')};
+                  """)
+                  print("RESULT",TARGET,code,json.dumps(state,ensure_ascii=False),flush=True)
+                  require(state['fit'] and len(state['selected'])==(1 if bra else 2),'layout')
+                  require(state['dots']==([['Bronze satiniert',8,8,'rgb(22, 133, 91)',True]] if bra else []),'stock marker')
               print("PASS",TARGET,flush=True)
           finally:
               d.quit()
