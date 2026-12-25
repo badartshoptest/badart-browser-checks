@@ -1,0 +1,370 @@
+name: BADART Mini customer - native Safari
+on:
+  push:
+    branches: ['qa/cart-payments-safari-2026-12-24']
+    paths: ['.github/workflows/mini-account-safari.yml']
+permissions:
+  contents: read
+jobs:
+  safari:
+    if: github.repository == 'badartshoptest/badart-browser-checks' && github.event.repository.private == false && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && github.ref == 'refs/heads/qa/cart-payments-safari-2026-12-24'
+    name: Mini customer ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        target: [iphone]
+    concurrency:
+      group: badart-login-target-${{ matrix.target }}-macos-15-intel
+      cancel-in-progress: false
+    runs-on: macos-15-intel
+    timeout-minutes: 15
+    env:
+      TARGET: ${{ matrix.target }}
+      CONSENT: necessary
+      IOS_BACKEND: native
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: f4e188012174d25121ee1f9ed69cd89579e8ca4c
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.13'
+      - name: Pinned browser drivers and self checks
+        run: |
+          python -m pip install --disable-pip-version-check -r requirements.txt
+          python -m unittest -q test_mechanism test_login
+          sudo /usr/bin/safaridriver --enable
+      - name: Native iOS simulator
+        if: matrix.target == 'iphone'
+        run: |
+          python mobile_setup.py
+          python - <<'PY'
+          import json,subprocess,time
+          from pathlib import Path
+          caps=json.loads(Path('mobile-capabilities.json').read_text())
+          udid=caps['appium:udid']
+          developer=subprocess.check_output(['xcode-select','-p'],text=True).strip()
+          sim=Path(developer)/'Applications'/'Simulator.app'
+          # simctl has already confirmed boot. The macOS launcher may block even when the device is ready.
+          try:
+              ui=subprocess.Popen(['open','-a',str(sim),'--args','-CurrentDeviceUDID',udid],
+                                  stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
+                                  start_new_session=True)
+              time.sleep(14)
+              print('Simulator UI launch status:',ui.poll() if ui.poll() is not None else 'pending')
+          except OSError:
+              print('No separate simulator window. Native tap proof is still required.')
+          PY
+      - name: Verify existing customer mini basket
+        env:
+          SHOP_TEST_EMAIL: ${{ secrets.SHOP_TEST_EMAIL }}
+          SHOP_TEST_PASSWORD: ${{ secrets.SHOP_TEST_PASSWORD }}
+        run: |
+          python -u - <<'PY'
+          import os, time, re
+          from urllib.parse import urlsplit
+          from selenium.webdriver.common.by import By
+          from selenium.webdriver.support.ui import WebDriverWait
+          from selenium.common.exceptions import WebDriverException, StaleElementReferenceException, TimeoutException
+          from check_shop import BASE, TARGET, create_driver
+          from pathlib import Path
+          
+          email = os.environ.pop('SHOP_TEST_EMAIL', '')
+          password = os.environ.pop('SHOP_TEST_PASSWORD', '')
+          d = None
+          step = 'setup'
+          def report(*bits):
+              text = ' '.join(map(str, bits))
+              print(text, flush=True)
+              with Path(os.environ['GITHUB_STEP_SUMMARY']).open('a', encoding='utf-8') as out:
+                  out.write(text + '\n\n')
+          def stage(label):
+              global step
+              step = label
+              print('STEP', label, flush=True)
+          def require(value):
+              if not value:
+                  raise RuntimeError('check failed')
+          def js(script, *args):
+              return d.execute_script(script, *args)
+          def wait(fn, seconds=38):
+              return WebDriverWait(d,seconds,.35,ignored_exceptions=(StaleElementReferenceException,)).until(lambda _:fn())
+          def at(path):
+              u = urlsplit(d.current_url)
+              return u.scheme == 'https' and u.netloc == 'www.badart-shop.de' and u.path.rstrip('/') == path
+          def go(path):
+              require(path in ('/account/login','/checkout/cart'))
+              try:
+                  d.get(BASE+path)
+              except TimeoutException:
+                  require(at(path))
+              wait(lambda: js('return document.readyState!=="loading"&&!!document.body'))
+              if at('/checkout/cart'):
+                  stage('cart')
+              if at('/checkout/register'):
+                  stage('checkout requires sign-in again')
+              require(at(path))
+              require(not js("return /403 forbidden|checking your browser|verify you are human|access denied/i.test(document.title+' '+document.body.innerText)"))
+          def consent():
+              stage('necessary cookies only')
+              def find(names):
+                  return js("return [...document.querySelectorAll('button,a.btn')].find(x=>x.getClientRects().length&&arguments[0].includes(x.innerText.trim()))||null",names)
+              choices=['Nur erforderliche Cookies','Nur notwendige','Nur technisch notwendige','Nur technisch notwendige Cookies','Ablehnen']
+              link=wait(lambda:find(choices+['Datenschutzeinstellungen']))
+              if link.text.strip()=='Datenschutzeinstellungen':
+                  js("arguments[0].click()",link)
+                  link=wait(lambda:find(choices))
+              require(at('/account/login'))
+              js("arguments[0].click()", link)
+              wait(lambda:not find(choices+['Datenschutzeinstellungen']))
+              report('PASS necessary cookies only')
+          def sign_in():
+              stage('login controls')
+              require(at('/account/login'))
+              def visible(selector):
+                  return next((e for e in d.find_elements(By.CSS_SELECTOR,selector) if e.is_displayed()),None)
+              mail=wait(lambda:visible('#loginMail'))
+              pwd=wait(lambda:visible('#loginPassword'))
+              submit=js("""
+                  const f=arguments[0].form;
+                  if(!f || f!==arguments[1].form || f.method!=='post' || new URL(f.action).origin!==location.origin ||
+                     !['/account/login','/account/login/'].includes(new URL(f.action).pathname)) return null;
+                  return f.querySelector('button[type=submit]');
+              """,mail,pwd)
+              require(submit and at('/account/login'))
+              stage('prepare existing checkout session')
+              require(not re.search(r'[\r\n\t\ue000-\uf8ff]',email+password))
+              def correct_form():
+                  return at('/account/login') and js("""
+                      const [m,p,b]=arguments,f=m.form;
+                      return window===window.top && location.origin==='https://www.badart-shop.de' &&
+                          location.pathname.replace(/\\/$/,'')==='/account/login' &&
+                          m.id==='loginMail' && p.id==='loginPassword' && p.type==='password' &&
+                          m.isConnected && p.isConnected && b.isConnected && f && f===p.form && f===b.form &&
+                          f.method==='post' && new URL(f.action).origin===location.origin &&
+                          ['/account/login','/account/login/'].includes(new URL(f.action).pathname) &&
+                          !b.hasAttribute('formaction') && !b.hasAttribute('formtarget') &&
+                          m.getClientRects().length>0 && p.getClientRects().length>0;
+                  """,mail,pwd,submit)
+              require(correct_form())
+              if TARGET=='safari':
+                  mail.clear()
+                  mail.send_keys(email)
+                  require(correct_form())
+                  pwd.clear()
+                  pwd.send_keys(password)
+              else:
+                  # Only prepare the authenticated checkout fixture. Never certify keyboard or login UX here.
+                  stage('iOS checkout session setup only')
+                  require(correct_form())
+                  # Bind isolated WebDriver parameters to exactly these two HTTPS controls.
+                  # No interpolation, value logging, storage, session import or skipped validation.
+                  require(correct_form())
+                  require(js("""
+                      const [m,p,b,user,secret]=arguments,f=m.form;
+                      if(window!==window.top || location.origin!=='https://www.badart-shop.de' ||
+                          !['/account/login','/account/login/'].includes(location.pathname) ||
+                          m!==document.querySelector('#loginMail') || p!==document.querySelector('#loginPassword') ||
+                          p.type!=='password'||!f||f!==p.form||f!==b.form||f.method!=='post'||
+                          new URL(f.action).origin!==location.origin ||
+                          !['/account/login','/account/login/'].includes(new URL(f.action).pathname))return false;
+                      m.value=user;
+                      p.value=secret;
+                      for(const field of [m,p]) {
+                          field.dispatchEvent(new Event('input',{bubbles:true}));
+                          field.dispatchEvent(new Event('change',{bubbles:true}));
+                      }
+                      return m.validity.valid && p.validity.valid && m.value===user && p.value===secret;
+                  """,mail,pwd,submit,email,password))
+                  report('iOS checkout fixture: form populated via WebDriver parameters, keyboard not assessed')
+              stage('validate login form')
+              require(correct_form())
+              require(js("return arguments[0].validity.valid&&arguments[0].value.length===arguments[3]&&arguments[1].value.length===arguments[4]&&arguments[2].form===arguments[1].form",mail,pwd,submit,len(email.encode('utf-16-le'))//2,len(password.encode('utf-16-le'))//2))
+              stage('login once')
+              js("arguments[0].scrollIntoView({block:'center',behavior:'instant'})",submit)
+              time.sleep(.8)
+              require(correct_form() and submit.is_displayed() and submit.is_enabled())
+              if TARGET=='safari':
+                  submit.click()
+              else:
+                  # Only the shop login button can be activated. Observe actual form submission.
+                  sent=js("""
+                      const [m,p,b]=arguments,f=m.form;
+                      if(location.origin!=='https://www.badart-shop.de'||!['/account/login','/account/login/'].includes(location.pathname)||
+                         !f||f.method!=='post'||new URL(f.action).origin!==location.origin||
+                         !['/account/login','/account/login/'].includes(new URL(f.action).pathname)||
+                         f!==p.form||f!==b.form||b.tagName!=='BUTTON'||b.type!=='submit'||b.disabled||
+                         b.hasAttribute('formaction')||!f.checkValidity())return false;
+                      let observed=false;
+                      f.addEventListener('submit',()=>{observed=true},{once:true,capture:true});
+                      b.click();
+                      return observed;
+                  """,mail,pwd,submit)
+                  report('Login submit event observed',bool(sent))
+              stage('authenticated test account')
+              def proof():
+                  if at('/account'):
+                      positive=js(r"""
+                          const text=document.body?.innerText||'';
+                          return !!document.querySelector('a[href*="/account/logout"]') ||
+                            (/hier haben sie direkten zugriff auf ihre profilinformationen/i.test(text) &&
+                             /BADART\s+Testkunde/i.test(text));
+                      """)
+                      if positive:
+                          return 'authenticated'
+                  if at('/account/login') and js("return /kein account mit den angegebenen zugangsdaten/i.test(document.body.innerText)"):
+                      return 'rejected'
+                  if at('/checkout/confirm') and js("""return !!document.querySelector('a[href*="/account/logout"]')"""):
+                      return 'authenticated'
+                  return False
+              try:
+                  result=wait(proof,55)
+              except TimeoutException:
+                  route=next((k for k in ('/account','/account/login','/checkout/confirm','/checkout/cart','/account/recover') if at(k)),'other')
+                  report('Missing proof on',route)
+                  if route!='other':
+                      flags=js("""
+                          const t=document.body.innerText;
+                          return {login:!!document.querySelector('#loginMail'),alert:!!document.querySelector('.alert-danger'),
+                              denied:/403 forbidden|checking your browser|access denied/i.test(t),
+                              overview:/hier haben sie direkten zugriff/i.test(t),
+                              logout:!!document.querySelector('a[href*="/account/logout"]')};
+                      """)
+                      report('Page flags',','.join(k for k in flags if flags[k]))
+                  raise
+              if result=='rejected':
+                  stage('test login rejected - no repeat')
+              require(result=='authenticated' and (at('/account') or at('/checkout/confirm')))
+              report('PASS authenticated session: protected page and account evidence')
+          
+          def view():
+              return js("""
+              const e=document.querySelector('.cart-offcanvas.show'),p=e?.querySelector('select[id^=badart-payment-choice-]'),a=e?.querySelector('select[id^=badart-shipping-address-]');
+              if(!a||!p||a.disabled||p.disabled||!e.querySelector('.badart-mini-grandtotal'))return null;
+              const info=s=>e.querySelector(s)?.textContent.replace(/\\s/g,'')||'';
+              const r=x=>x.getBoundingClientRect(), shown=x=>r(x).width>0&&r(x).height>=40&&r(x).left>=-1&&r(x).right<=innerWidth+1;
+              return {place:a.selectedOptions[0].label,payment:p.selectedOptions[0].label,
+                de:[...a.options].some(o=>o.label==='Deutschland'),fr:[...a.options].some(o=>o.label==='Frankreich'),
+                fit:shown(a)&&shown(p)&&r(a).bottom<=r(p).top&&e.scrollWidth<=e.clientWidth+1,
+                n:e.querySelectorAll('.line-item-product').length,discount:[...e.querySelectorAll('.line-item-promotion')].some(l=>l.innerText.includes('Skonto')),
+                tax:info('.badart-mini-vat'),total:info('.badart-mini-grandtotal'),shipping:info('.shipping-value'),
+                unique:e.querySelectorAll('.badart-payment-choice select').length===2};
+              """)
+          def opened():
+              stage('header cart')
+              wait(lambda: js('return document.readyState==="complete"'))
+              time.sleep(1)
+              el=wait(lambda:next((e for e in d.find_elements(By.CSS_SELECTOR,'a[data-cart-widget]') if e.is_displayed()),None))
+              el.click()
+              stage('customer fields')
+              return wait(view)
+          def expect(place,method):
+              stage('validate '+place+' '+method)
+              r=wait(lambda:(v if (v:=view()) and v['place']==place and v['payment']==method else False))
+              require(at('/checkout/cart') and r['fit'] and r['unique'] and r['n']==before['n'] and r['fr'] and r['de'])
+              require(('19%' if place=='Deutschland' else '20%') in r['tax'] and '€' in r['shipping'] and '€' in r['total'])
+              require(r['discount']==(method==bank))
+              report('PASS visible selectors, VAT, shipping, discount and in-place update',place,method)
+              return r
+          def choose(prefix,label):
+              require(at('/checkout/cart'))
+              stage('select '+label)
+              require(js("""
+                  const f=document.querySelector('.cart-offcanvas.show select[id^="'+arguments[0]+'"]');
+                  if(!f||f.disabled)return false;
+                  const matches=[...f.options].filter(o=>o.label===arguments[1]&&!o.disabled);
+                  if(matches.length!==1)return false;
+                  f.scrollIntoView({block:'center'});
+                  f.value=matches[0].value;
+                  f.dispatchEvent(new Event('input',{bubbles:true}));
+                  f.dispatchEvent(new Event('change',{bubbles:true}));
+                  return true;
+              """,prefix,label))
+          bank='Banküberweisung -3%'
+          de,fr='Deutschland','Frankreich'
+          pay,land='badart-payment-choice-','badart-shipping-address-'
+          changed=False
+          try:
+              stage('protected test credentials available')
+              require(email and password and BASE=='https://www.badart-shop.de' and TARGET in ('safari','iphone'))
+              import hashlib
+              stage('dedicated QA customer only')
+              require(hashlib.sha256(email.strip().lower().encode()).hexdigest()=='8542057f5b924925fb2f95fd7e125c6a02475d18fb533253af24d85fc5e457f2')
+              stage('native Safari driver')
+              for attempt in range(2):
+                  try:
+                      d=create_driver()
+                      break
+                  except WebDriverException as startup:
+                      known=('session not created','simulator','device','timeout','failed to establish','permission','remote automation','connection refused','ECONNRESET','unexpectedly exited')
+                      report('Driver startup flags',*(key for key in known if key in str(startup).lower()))
+                      if attempt: raise
+                      time.sleep(15)
+              caps=d.capabilities
+              require(str(caps.get('browserName','')).lower()=='safari')
+              if TARGET=='iphone':
+                  require(str(caps.get('platformName','')).lower()=='ios')
+              else:
+                  d.set_window_size(1366,950)
+              report('Safari',re.sub(r'[^0-9.]','',str(caps.get('browserVersion',''))),TARGET)
+              d.set_page_load_timeout(65)
+              stage('secure shop')
+              go('/account/login')
+              require(js("return /iPhone/.test(navigator.userAgent)&&innerWidth<510" if TARGET=='iphone' else "return /Macintosh/.test(navigator.userAgent)&&innerWidth>=900"))
+              consent()
+              sign_in()
+              stage('test customer cart')
+              go('/checkout/cart')
+              wait(lambda:js("return !!document.querySelector('main .line-item-product')"))
+              before=opened()
+              stage('initial country and payment')
+              require(before['n']>0 and before['place']==de and before['payment'] in (bank,'PayPal'))
+              original=before['payment']
+              other='PayPal' if original==bank else bank
+              expect(de,original)
+              changed=True
+              choose(pay,other)
+              second=expect(de,other)
+              require(second['total']!=before['total'])
+              choose(land,fr)
+              third=expect(fr,other)
+              require(second['shipping']!=third['shipping'])
+              stage('close and reopen cart')
+              js("document.querySelector('.cart-offcanvas.show .js-offcanvas-close').click()")
+              wait(lambda:not js("return !!document.querySelector('.cart-offcanvas.show')"))
+              time.sleep(2)
+              go('/checkout/cart')
+              opened()
+              require(expect(fr,other)['total']==third['total'])
+              choose(land,de)
+              expect(de,other)
+              choose(pay,original)
+              require(expect(de,original)==before)
+              changed=False
+              report('MINI_ACCOUNT_SAFARI_PASS original selection and total restored')
+          except Exception as exc:
+              report('MINI_ACCOUNT_INCOMPLETE',step,type(exc).__name__)
+              raise SystemExit(1)
+          finally:
+              if d:
+                  if changed:
+                      try:
+                          r=wait(view,15)
+                          if r['place']==fr:
+                              choose(land,de)
+                              wait(lambda:view() and view()['place']==de)
+                          if view()['payment']!=original:
+                              choose(pay,original)
+                          require(wait(view)==before)
+                          report('Restored')
+                      except Exception:
+                          report('RESTORE CHECK REQUIRED')
+                  try: d.quit()
+                  except Exception: pass
+          PY
+      - name: Stop simulator
+        if: always()
+        run: xcrun simctl shutdown all || true
