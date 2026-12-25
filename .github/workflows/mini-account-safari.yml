@@ -337,8 +337,8 @@ jobs:
               const r=document.querySelector(arguments[0]),mini=arguments[1],t=e=>e?.textContent.trim().replace(/\s+/g,' ')||'';
               if(!r||document.readyState==='loading')return null;
               const q=s=>r.querySelector(s),all=s=>[...r.querySelectorAll(s)],price=e=>{const m=t(e).match(/([\d.]+),(\d{2})\s*€/);return m?Number(m[1].replace(/\./g,'')+m[2]):null};
-              const panel=q('.ba-cart-goals'),land=q('select[id^=badart-shipping-address-],select[name=countryId]')||(!mini&&q('select[name=shippingMethodId],.badart-shipping-country')),pay=q('select[id^=badart-payment-choice-]'),h=q('[data-badart-payment-hint]');
-              if(!pay||pay.disabled||q('.badart-mini-prices-pending,[data-badart-payment-choice][aria-busy=true]'))return null;
+              const panel=q('.ba-cart-goals'),land=q('select[id^=badart-shipping-address-]')||q('select[name=countryId]')||(!mini&&q('select[name=shippingMethodId],.badart-shipping-country')),pay=q('select[id^=badart-payment-choice-]'),h=q('[data-badart-payment-hint]');
+              if((mini&&(!land||land.disabled||!land.value))||!pay||pay.disabled||q('.badart-mini-prices-pending,[data-badart-payment-choice][aria-busy=true]'))return null;
               const box=e=>e.getBoundingClientRect(), fits=e=>!!e&&box(e).width>0&&box(e).height>0&&box(e).left>=-2&&box(e).right<=innerWidth+2&&e.scrollWidth<=e.clientWidth+2&&getComputedStyle(e).visibility==='visible';
               const rows=all('.line-item-product'),pro=all('.line-item-promotion'),v=e=>price(e.querySelector('.line-item-total-price-value')),label=e=>t(e.querySelector('.line-item-label'));
               const term=name=>all('.checkout-aside-summary-list dt').find(e=>t(e)===name)?.nextElementSibling;
@@ -379,7 +379,18 @@ jobs:
           def receipt(a):
               stage('customer confirm')
               js("""const a=document.querySelector('main a.begin-checkout-btn')||[...document.querySelectorAll('main a')].find(e=>e.innerText.trim()==='Zur Kasse');if(!a||new URL(a.href).origin!==location.origin||!['/checkout/confirm','/checkout/register'].includes(new URL(a.href).pathname))throw Error('checkout');a.click()""")
-              wait("location.pathname==='/checkout/confirm'&&document.readyState==='complete'&&!!document.querySelector('main .tcinn-ac-mobile-summary-bar')",60)
+              wait("location.pathname==='/checkout/confirm'&&document.readyState==='complete'&&!!document.querySelector('main .checkout-aside-summary-list,main .tcinn-ac-mobile-summary-bar')",60)
+              time.sleep(1.2)
+              if not js("return !!document.querySelector('main .tcinn-ac-mobile-summary-bar')?.getClientRects().length"):
+                  r=js(r"""
+                  const root=document.querySelector('main .checkout-aside-summary-list'), all=[...root.querySelectorAll('dt')],t=e=>e?.textContent.trim().replace(/\s+/g,' ')||'';
+                  const money=e=>{const x=t(e).match(/([\d.]+),(\d{2})\s*€/);return x?Number(x[1].replace(/\./g,'')+x[2]):null};
+                  const sign=e=>/Skonto/i.test(t(e))?'bank':/Scaletta/i.test(t(e))?'x15':/Missoni/i.test(t(e))?'x10':/^5\s*% Rabatt/.test(t(e))?'bonus':'other';
+                  const list=all.filter(e=>e.classList.contains('tcinn-ac-summary-discount')),ship=all.find(e=>t(e).startsWith('Versandkosten')),total=root.querySelector('dd.checkout-aside-summary-total');
+                  return {total:money(total),ship:money(ship?.nextElementSibling),discounts:list.map(e=>[sign(e),money(e.nextElementSibling)]),free:!!root.querySelector('.ba-delivery-free'),skin:getComputedStyle(root.closest('.checkout-aside-summary-list-container')).backgroundColor==='rgb(252, 251, 249)'&&list.every(e=>getComputedStyle(e).color==='rgb(33, 92, 58)'),visible:[...list,ship,total].every(e=>e&&e.getBoundingClientRect().width>0&&e.getBoundingClientRect().right<=innerWidth+2&&e.scrollWidth<=e.clientWidth+3&&getComputedStyle(e).visibility==='visible'),goals:document.querySelectorAll('main .ba-cart-goals,main [data-badart-payment-hint],main [data-badart-checkout-payment-hint]').length}""")
+                  log('RECEIPT cents',r)
+                  check('confirmed checkout skin and actual benefits',r['skin'] and r['visible'] and not r['goals'] and r['free']==(a['ship']==0) and r['total']==a['total'] and r['ship']==a['ship'] and sorted(r['discounts'])==sorted(a['discounts']))
+                  return
               js("""const s=document.querySelector('main summary.tcinn-ac-mobile-summary-bar');if(!s||s.parentElement.tagName!=='DETAILS')throw Error('summary');s.scrollIntoView({block:'center'});if(!s.parentElement.open)s.click()""")
               wait("!!document.querySelector('main details[open] .tcinn-ac-mobile-summary-grandtotal')&&document.querySelector('main details[open] .tcinn-ac-mobile-summary-grandtotal').getClientRects().length>0",30)
               r=js(r"""
@@ -429,6 +440,7 @@ jobs:
               try:a=wait(ready,26)
               except TimeoutException:
                   log('unsettled',readcart(k));raise
+              if k==O:time.sleep(.7);a=wait(ready,8)
               if not (a['fit'] and a['order'] and a['skin'] and (k==M or a['selector'])):
                   time.sleep(1)
                   a=wait(ready,8)
@@ -533,7 +545,9 @@ jobs:
                       return
                   original=saved[2]
                   mini_open()
+                  stage('wait for enabled address and payment')
                   state=wait(lambda:readcart(O))
+                  log('ready',{'de':state['de'],'paymentMatches':state['pay']==original,'land':state['selector']})
                   require(state['de'] and state['pay']==original)
                   closemini()
                   require(snapshot()==saved)
