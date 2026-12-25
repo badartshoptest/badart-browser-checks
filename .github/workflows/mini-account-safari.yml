@@ -8,13 +8,13 @@ permissions:
 jobs:
   safari:
     if: github.repository == 'badartshoptest/badart-browser-checks' && github.event.repository.private == false && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && github.ref == 'refs/heads/qa/cart-payments-safari-2026-12-24'
-    name: Read-only cart verification ${{ matrix.mode }} ${{ matrix.target }}
+    name: Checkout right alignment ${{ matrix.mode }} ${{ matrix.target }}
     strategy:
       fail-fast: false
       max-parallel: 1
       matrix:
         target: [safari]
-        mode: [customer]
+        mode: [guest, customer]
     concurrency:
       group: badart-${{ matrix.mode == 'customer' && 'login' || 'guest-vouchers' }}-target-${{ matrix.target }}-macos-15-intel
       cancel-in-progress: false
@@ -585,9 +585,11 @@ jobs:
                   require(at(checkout_path))
                   inspect_rows('checkout',a['discounts'])
                   log('RECEIPT cents',r)
+                  log('ALIGNMENT',{'total':r['total'],'edge':[p['right'] for p in r['prices'] if p.get('right')],'boxRight':r['outerRight']})
+                  check('same right edge within one pixel',all('right' in p for p in r['prices']) and max(p['right'] for p in r['prices'])-min(p['right'] for p in r['prices'])<=1)
                   check('checkout totals and earned benefits only',r['skin'] and not r['goals'] and r['noBars'] and not r['prompts'] and r['free']==(a['ship']==0) and r['total']==a['total'] and r['ship']==a['ship'] and sorted(r['discounts'])==sorted(a['discounts']))
                   check('visible checkout amounts without clipping or overlap',all(p['ok'] and not p['covered'] for p in r['prices']))
-                  check('checkout column alignment and fit',r['visible'] and all(abs(p.get('outside',999))<=3 for p in r['prices']))
+                  check('checkout column alignment and fit',r['visible'] and all(abs(p.get('outside',999))<=1 for p in r['prices']))
                   check('checkout terms untouched',js("return !document.querySelector('.tcinn-ac-confirm-tos input[type=checkbox]:checked')"))
                   return
               js("""const s=document.querySelector('main summary.tcinn-ac-mobile-summary-bar');if(!s||s.parentElement.tagName!=='DETAILS')throw Error('summary');s.scrollIntoView({block:'center'});if(!s.parentElement.open)s.click()""")
@@ -626,6 +628,7 @@ jobs:
               })""")
           def snapshot():
               require(at('/checkout/cart'))
+              wait('document.readyState==="complete" && document.fonts.status==="loaded"')
               if not rows():
                   require(js("return !!document.querySelector('main')&&!document.querySelector('main .line-item-product')&&/Warenkorb (ist )?(?:noch |aktuell |momentan |derzeit )?leer/i.test(document.body.innerText)"))
                   return None
@@ -730,35 +733,41 @@ jobs:
                       settled(M,lambda a:(key in dict(a['discounts']))==(key in wanted))
 
           def test():
-              # The first run compared the product IDs before/after restoration.
-              # This separate session only reopens the cart and verifies its persisted state.
-              require(not guest and TARGET=='safari')
-              def persisted():
-                  for attempt in range(2):
-                      nav(CART)
-                      stage('wait for complete signed cart with settled amounts')
-                      def loaded():
-                          return js("""return location.origin==='https://www.badart-shop.de'&&location.pathname==='/checkout/cart'&&document.readyState==='complete'&&document.fonts.status==='loaded'&&!!document.querySelector('main .line-item-product.is-default')&&!!document.querySelector('main dd.checkout-aside-summary-total')&&!document.querySelector('main .cart-offcanvas.show')""")
-                      try:
-                          wait(loaded,32)
-                          settled(M)
-                          a=snapshot()
-                          require(a is not None)
-                          return a
-                      except TimeoutException:
-                          require(at('/checkout/cart'))
-                          log('CART state',js("""return {complete:document.readyState==='complete',hasSummary:!!document.querySelector('main dd.checkout-aside-summary-total'),hasProducts:!!document.querySelector('main .line-item-product'),empty:/Warenkorb (ist )?(?:noch |aktuell |momentan |derzeit )?leer/i.test(document.body.innerText),denied:/403 forbidden|access denied/i.test(document.title)}"""))
-                          if attempt:raise
-              initial=persisted()
-              stage('read-only saved customer basket comparison')
-              check('five distinct products with unit quantities',len(initial[0])==5 and len(set(i for i,v,n in initial[0] if i))==5 and sorted(v for i,v,n in initial[0])==[10000,12900,149226,234365,409091] and all(n==1 for i,v,n in initial[0]))
-              check('exact known voucher amounts and benefits',initial[1]==sorted([['x10',25727],['x15',22384],['bonus',40779],['bank',24467]]))
-              check('bank and total as saved',initial[2:]==(BANK,702225,0))
-              again=persisted()
-              require(again==initial)
-              stage('verified two independent page loads')
-              log('FINAL persistence',{'sameProductIDs':[i for i,v,n in initial[0]]==[i for i,v,n in again[0]],'sameQuantities':initial[0]==again[0],'count':len(again[0]),'allOne':all(n==1 for i,v,n in again[0]),'sameDiscounts':initial[1]==again[1],'discounts':[k for k,v in again[1]],'samePayment':initial[2]==again[2],'transfer':again[2]==BANK,'sameTotals':initial[3:]==again[3:]})
-              if not issues:report('UNCHANGED read-only: five items, one each, both vouchers, bonus and bank transfer verified')
+              global saved,changed,original
+              nav(CART)
+              saved=snapshot()
+              stage('guard signed fixture before targeted checks')
+              both=['x10','x15']
+              require(saved is not None and saved[2]==BANK and sorted(k for k,v in saved[1])==['bank','bonus','x10','x15'])
+              require(sorted(x['amt'] for x in rows())==[10000,12900,149226,234365,409091])
+              require(all(x['n']==1 and x['id'] and x['known'] for x in rows()) and len(set(x['id'] for x in rows()))==5)
+              original=saved[2]
+              mini_open()
+              state=settled(O)
+              require(state['de'] and state['pay']==original)
+              closemini()
+              require(snapshot()==saved)
+              stage('check reversible product selection')
+              for x in rows():
+                  if x['amt'] in [234365,409091]:
+                      u=urlsplit(x['url'])
+                      require(u.scheme=='https' and u.netloc=='www.badart-shop.de' and 'gessi' in u.path.lower() and re.fullmatch('[a-f0-9]{32}',x['id']))
+                      originals[x['id']]=BASE+u.path
+              require(len(originals)==2)
+              for item,url in originals.items():
+                  nav(url)
+                  stage('verify exact variant available')
+                  wait(lambda:match_product(item),15)
+              nav(CART)
+              require(snapshot()==saved)
+              changed=True
+              for item in originals:erase(item)
+              require(len(rows())==3)
+              # Hold the original payment and codes. Reconstruct only the ambiguous receipt.
+              qty(M,4)
+              a=verify(M,BANK,3,both,4)
+              require(settled(M)['total']==a['total'])
+              receipt_check(a)
           def restore():
               stage('restore isolated guest cart' if guest else 'restore customer cart')
               nav(CART)
@@ -780,93 +789,6 @@ jobs:
               if saved is not None and final is not None:
                   log('RESTORE equality',{'sameProductIDs':sorted(i for i,v,n in saved[0])==sorted(i for i,v,n in final[0]),'sameQuantitiesAndItemAmounts':saved[0]==final[0],'quantities':[n for i,v,n in final[0]],'sameDiscounts':saved[1]==final[1],'promotions':[key for key,v in final[1]],'samePayment':saved[2]==final[2],'transfer':final[2]==BANK,'sameTotals':saved[3:]==final[3:]})
               return final==saved
-          def inspect_mini_targets():
-              stage('identify mini cart coupon hit areas')
-              a=settled(O)
-              require(at('/checkout/cart') and all(k in dict(a['discounts']) for k in ('x10','x15')))
-              def probe(key,center=False):
-                  return js(r"""
-                  const root=document.querySelector('.cart-offcanvas.show'),[key,center]=arguments;
-                  if(!root||location.pathname!='/checkout/cart')return null;
-                  const rows=[...root.querySelectorAll('.line-item-promotion')],rx={x10:/Missoni/i,x15:/Scaletta/i,bonus:/5\s*%\s*Rabatt/i,bank:/Skonto/i};
-                  const row=rows.find(e=>rx[key]?.test(e.querySelector('.line-item-label')?.innerText||''));
-                  const button=row?.querySelector('.line-item-remove-button'),price=row?.querySelector('.line-item-total-price-value');
-                  if(!row||!price||!button)return {key,missing:true};
-                  if(center)button.scrollIntoView({block:'center',inline:'nearest',behavior:'instant'});
-                  const box=e=>e.getBoundingClientRect(),rnd=n=>Math.round(10*n)/10;
-                  const b=box(button),q=box(price),c=box(root),st=getComputedStyle(button),x=(b.left+b.right)/2,y=(b.top+b.bottom)/2;
-                  const classes=e=>e?[...e.classList].filter(s=>/^(?:offcanvas|line-item|cart-|btn-|badart-|is-|icon|js-|header-|modal-|ba-)[a-z-]{0,40}$/.test(s)).slice(0,4):[];
-                  const category=e=>!e?'absent':button.contains(e)?'button':price.contains(e)?'price':row.contains(e)?'same row':root.contains(e)?'drawer':'outside';
-                  const hit=document.elementFromPoint(x,y),stack=document.elementsFromPoint(x,y);
-                  const map=[.25,.5,.75].flatMap(h=>[.25,.5,.75].map(w=>category(document.elementFromPoint(b.left+w*b.width,b.top+h*b.height))));
-                  let clip=false,transparent=false,block=null;
-                  for(let e=button;e;e=e.parentElement){
-                    const k=getComputedStyle(e),r=box(e);
-                    if(k.visibility!=='visible'||k.opacity==='0')transparent=true;
-                    if((k.overflowY!=='visible'&&(y<r.top||y>r.bottom))||(k.overflowX!=='visible'&&(x<r.left||x>r.right))){clip=true;if(!block)block=classes(e)}
-                  }
-                  const extraHits=[...row.querySelectorAll('button,a,[role=button]')].filter(o=>box(o).width>0&&box(o).height>0).map(o=>({classes:classes(o),disabled:!!o.disabled,remove:!!o.form?.action?.includes('/line-item/delete/'),w:rnd(box(o).width)}));
-                  const zone=box(row),icon=button.querySelector('svg,.icon');
-                  return {key,extraHits,view:[innerWidth,innerHeight],drawer:[rnd(c.left),rnd(c.right)],rect:[rnd(b.left),rnd(b.top),rnd(b.width),rnd(b.height)],row:[rnd(zone.top),rnd(zone.bottom)],buttonCenter:category(hit),topTag:hit?.tagName,topClasses:classes(hit),parentClasses:classes(hit?.parentElement),stack:stack.slice(0,4).map(category),hits:map.filter(x=>x==='button').length,disabled:!!(button.disabled||button.getAttribute('aria-disabled')==='true'),pointer:st.pointerEvents,transparent,clip,block,icon:!!icon,iconWidth:icon?rnd(box(icon).width):null,iconHit:icon?category(document.elementFromPoint(box(icon).left+box(icon).width/2,box(icon).top+box(icon).height/2)):null,margin:rnd(innerWidth-b.right),priceGap:rnd(b.left-q.right),mid:rnd(y-(q.top+q.bottom)/2),validDelete:!!button.form?.action.startsWith(location.origin+'/checkout/line-item/delete/')}
-                  """,key,center)
-              from selenium.webdriver.common.action_chains import ActionChains
-              for key,value in a['discounts']:
-                  start=probe(key)
-                  log('MINI target before',start)
-                  probe(key,True)
-                  time.sleep(.65)
-                  p=probe(key)
-                  log('MINI target centered',p)
-                  if key in ('x10','x15') and p and not p.get('missing'):
-                      try:
-                          btn=js("""const rx=arguments[0]==='x10'?/Missoni/i:/Scaletta/i;const e=[...document.querySelectorAll('.cart-offcanvas.show .line-item-promotion')].find(e=>rx.test(e.querySelector('.line-item-label')?.innerText||''));return e?.querySelector('.line-item-remove-button')||null""",key)
-                          if btn:
-                              ActionChains(d).move_to_element(btn).perform()
-                              time.sleep(.5)
-                              p=probe(key)
-                              log('MINI target hovered',p)
-                      except WebDriverException as e:log('MINI hover',type(e).__name__)
-                  if key in ('x10','x15'):
-                      check(key+' unobstructed remove control',p and not p.get('missing') and p['buttonCenter']=='button' and p['hits']>=5 and p['priceGap']>=-1 and not (p['clip'] or p['transparent'] or p['disabled']) and p['margin']>=-1)
-              require(settled(O)==a)
-          def remove_guest_coupon(key,other):
-              require(guest and key in ('x10','x15') and at('/checkout/cart'))
-              stage('Safari guest mini remove '+key)
-              before=settled(O)
-              require(key in dict(before['discounts']))
-              def button():
-                  return js(r"""const root=document.querySelector('.cart-offcanvas.show');
-                  if(location.origin!=='https://www.badart-shop.de'||location.pathname!='/checkout/cart'||!root)return null;
-                  const rx=arguments[0]==='x10'?/Missoni/i:/Scaletta/i;
-                  const rows=[...root.querySelectorAll('.line-item-promotion')].filter(e=>rx.test(e.querySelector('.line-item-label')?.innerText||''));
-                  const b=rows.length===1&&rows[0].querySelector('button.line-item-remove-button');
-                  if(!b||!b.form?.action.startsWith(location.origin+'/checkout/line-item/delete/')||b.form.method!=='post'||b.hasAttribute('formaction')||b.disabled||!b.getClientRects().length)return null;
-                  b.scrollIntoView({block:'center',behavior:'instant'});return b""",key)
-              b=button()
-              if b is None:
-                  check(key+' remove control present and enabled',False)
-                  return False
-              time.sleep(.5)
-              try:
-                  if not js('const b=arguments[0],r=b.getBoundingClientRect();return b.contains(document.elementFromPoint((r.left+r.right)/2,(r.top+r.bottom)/2))',b):
-                      check(key+' direct hit verified before click',False)
-                      return False
-                  b.click()
-                  try:after=settled(O,lambda v:key not in dict(v['discounts']),12)
-                  except TimeoutException:
-                      nav(CART)
-                      if key in dict(settled(M)['discounts']):
-                          check(key+' removal persisted',False)
-                          return False
-                      mini_open()
-                      after=settled(O)
-                  ok=sorted(k for k,v in after['discounts'] if k in ('x10','x15'))==other and after['items']==before['items'] and after['pay']==before['pay']
-                  check(key+' removed alone by native button',ok)
-                  log('MINI guest removal',{'key':key,'verified':ok})
-                  return ok
-              except WebDriverException as e:
-                  log('MINI guest removal',{'key':key,'status':type(e).__name__})
-                  return False
           def guest_test():
               global changed,original
               nav(CART)
@@ -875,20 +797,15 @@ jobs:
               original=settled(M)['pay']
               require(original in (PP,BANK))
               changed=True
+              change(M,PP)
+              set_codes(['x10'])
+              receipt_check(verify(M,PP,1,['x10']))
               buy(COOL,'1946582',2)
               set_codes(['x10','x15'])
-              mini_open()
-              inspect_mini_targets()
-              first=remove_guest_coupon('x10',['x15'])
-              if first:
-                  remove_guest_coupon('x15',[])
-              elif js("return !!document.querySelector('.cart-offcanvas.show')") and 'x15' in dict(settled(O)['discounts']):
-                  remove_guest_coupon('x15',[k for k,v in settled(O)['discounts'] if k=='x10'])
-              if js("return !!document.querySelector('.cart-offcanvas.show')"):closemini()
-              else:nav(CART)
-              last=settled(M)
-              log('MINI guest return',{'remainingCodes':[k for k,v in last['discounts'] if k in ('x10','x15')],'samePayment':last['pay']==original})
-              check('both guest coupons removed via mini buttons',first and not any(k in ('x10','x15') for k,v in last['discounts']))
+              receipt_check(verify(M,PP,2,['x10','x15']))
+              qty(M,4)
+              change(M,BANK)
+              receipt_check(verify(M,BANK,2,['x10','x15'],4))
           original=None
           guest=os.environ['QA_MODE']=='guest'
           try:
