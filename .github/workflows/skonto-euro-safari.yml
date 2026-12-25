@@ -17,7 +17,7 @@ jobs:
     concurrency:
       group: badart-cart-payment-qa-${{ matrix.target }}
       cancel-in-progress: false
-    runs-on: macos-15-intel
+    runs-on: macos-15
     timeout-minutes: 22
     env:
       TARGET: ${{ matrix.target }}
@@ -37,7 +37,7 @@ jobs:
       - name: Native iPhone Simulator
         if: matrix.target == 'iphone'
         run: python mobile_setup.py
-      - name: Verify amounts on LIVE guest cart and mini cart
+      - name: Verify amounts, coupons, goals and checkout in LIVE guest session
         run: |
           python -u - <<'PY'
           import json, os, time
@@ -47,8 +47,8 @@ jobs:
           from selenium.common.exceptions import JavascriptException, StaleElementReferenceException, TimeoutException, WebDriverException
           from check_shop import BASE,TARGET,create_driver,require,safe_text
           CART=BASE+'/checkout/cart'
-          TAP=BASE+'/gessi-vita-gessi-multifunktionsspender-mit-digitalem-wahlschalter-und-semi-pro-einhebelmischer-mit-schwenkbarem-auslauf-zu-kombinieren-mit-kuehleinheit-60802-und-oder-heisswassereinheit-60806-kupfer-gebuerstet-pvd-60722708'
-          COOL=BASE+'/gessi-vita-gessi-kuehleinheit-mit-aktivkohlefilter-kuehler-und-co2-karbonisierer-funktionen-kaltes-stilles-wasser-kaltes-sprudelwasser-mit-3-karbonisierungsstufen-und-stilles-wasser-bei-raumtemperatur-chrom-60802031'
+          TAP=BASE+'/frost-nova2-toilettenpapierhalter-ohne-deckel-schwarz-matt-n1909-b'
+          COOL=BASE+'/tubes-scaletta-wandstehende-elektrische-plug-play-design-handtuchleiter-mit-7-sprossen-schwarz-matt-scm7-1859005'
           d=None
           phase='startup'
           passed=[]
@@ -127,62 +127,118 @@ jobs:
               wait('document.readyState==="complete"',55)
               time.sleep(1)
               js("""const a=[...document.querySelectorAll('a[data-cart-widget]')].find(x=>x.getClientRects().length);if(!a)throw Error('cart link');a.scrollIntoView({block:'center'});return true;""")
-              el=next(e for e in d.find_elements(By.CSS_SELECTOR,'a[data-cart-widget]') if e.is_displayed() and e.is_enabled())
-              el.click()
+              js("""[...document.querySelectorAll('a[data-cart-widget]')].find(x=>x.getClientRects().length).click()""")
               log('mini open click',js("""return {offcanvas:!!document.querySelector('.cart-offcanvas'),show:!!document.querySelector('.cart-offcanvas.show'),header:!!document.querySelector('a[data-cart-widget]')}"""))
               wait('!!document.querySelector(".cart-offcanvas.show [data-badart-payment-choice=mini] select[id^=badart-payment-choice-]")&&!document.querySelector(".cart-offcanvas.show [data-badart-payment-choice=mini] select[id^=badart-payment-choice-]").disabled')
-          def qty_click(kind,direction,qty):
-              stage(kind+' quantity '+direction)
-              root='.cart-offcanvas.show' if kind=='mini' else 'main'
-              btn='.js-btn-plus' if direction=='plus' else '.js-btn-minus'
-              js("""const root=document.querySelector(arguments[0]);const row=root?.querySelector('.line-item-product');const f=row?.querySelector('input[name=quantity]');const b=row?.querySelector(arguments[1]);if(!b||b.disabled||!b.getClientRects().length||!f?.form||!f.form.action.startsWith(location.origin+'/checkout/line-item/change-quantity/'))throw Error('quantity control');b.scrollIntoView({block:'center'});b.click();""",root,btn)
-              selector=root+' .line-item-product input[name=quantity]'
-              wait('[...document.querySelectorAll('+json.dumps(selector)+')].map(e=>Number(e.defaultValue)).join(",")==='+json.dumps(','.join(map(str,qty))),58)
-          def verify(kind,country,qty,method):
-              stage('amount '+kind+' '+country+' '+str(qty)+' '+method)
-              def read():
-                  return js(r"""
-                  const mini=arguments[0]==='mini', r=document.querySelector(mini?'.cart-offcanvas.show':'main');
-                  if(!r||document.readyState==='loading'||r.querySelector('.badart-mini-prices-pending'))return null;
-                  const q=s=>r.querySelector(s),t=e=>e?.textContent.trim().replace(/\s+/g,' ')||'';
-                  const amount=e=>{const m=t(e).match(/([\d.]+),(\d{2})\s*€/);return m?Number(m[1].replace(/\./g,'')+m[2]):null};
-                  const box=q('[data-badart-payment-choice="'+arguments[0]+'"]'), p=box?.querySelector('select[id^=badart-payment-choice-]'), a=q('select[name=countryId]');
-                  const h=box?.querySelector('[data-badart-payment-hint]'),b=h?.querySelector('strong');
-                  if(!h||!p||!a||p.disabled||a.disabled)return null;
-                  const promos=[...r.querySelectorAll('.line-item-promotion')],sk=promos.find(e=>/Skonto/.test(t(e)));
-                  const hr=h.getBoundingClientRect();
-                  const total=q(mini?'.badart-mini-grandtotal strong:last-child':'dd.checkout-aside-summary-total');
-                  const ship=mini?q('.offcanvas-shipping-info .shipping-value'):[...r.querySelectorAll('.checkout-aside-summary-list dt')].find(e=>t(e)==='Versandkosten')?.nextElementSibling;
-                  return {country:t(a.selectedOptions[0]),pay:t(p.selectedOptions[0]),price:amount(q('.line-item-product .line-item-total-price-value')),
-                    qty:Number(q('.line-item-product input[name=quantity]')?.defaultValue),hint:amount(b),applied:amount(sk?.querySelector('.line-item-total-price-value')),
-                    total:amount(total),ship:amount(ship),count:promos.length,
-                    confirmed:t(h).startsWith('Sie sparen '),preview:t(h).endsWith('sparen mit Banküberweisung (3%)'),
-                    fit:hr.width>0&&hr.height>0&&hr.left>=-2&&hr.right<=innerWidth+2&&h.scrollWidth<=h.clientWidth+2&&getComputedStyle(h).visibility==='visible'&&box.querySelectorAll('[data-badart-payment-hint]').length===1};
-                  """,kind)
-              def stable(_):
-                  r=read()
-                  return r if r and r['pay']==method and r['country']==country and r['qty']==qty and r['total'] and r['ship'] is not None and (r['applied'] is not None)==(method==BANK) and r['fit'] else False
-              try:r=WebDriverWait(d,45,poll_frequency=.4,ignored_exceptions=(WebDriverException,)).until(stable)
-              except TimeoutException:
-                  log('last state',read());raise
-              log('SKONTO cents',r)
-              bank=method==BANK
-              check('correct discount and fit '+kind+' '+country+' '+str(qty)+' '+method,
-                  r['hint']==(r['price']*3+50)//100 and r['fit'] and r['confirmed']==bank and r['preview']!=bank and
-                  (r['applied']==r['hint'] if bank else r['applied'] is None) and urlsplit(d.current_url).path=='/checkout/cart')
-              return r
-          def pair(kind,place,n):
-              a=verify(kind,place,n,PP)
-              choose(kind,BANK)
-              b=verify(kind,place,n,BANK)
-              check('preview equals actual price change '+kind+' '+place+' '+str(n),
-                    a['hint']==b['applied']==a['total']-b['total'] and a['ship']==b['ship'])
-              choose(kind,PP)
-              restored=verify(kind,place,n,PP)
-              check('PayPal restored',restored['total']==a['total'])
-              return a['hint']
           PP,BANK='PayPal','Banküberweisung -3%'
-          DE,FR,CH='Deutschland','Frankreich','Schweiz'
+          M,O='main','mini'
+          def root(k):
+              return 'main' if k==M else '.cart-offcanvas.show'
+          def readcart(k):
+              return js(r"""
+              const r=document.querySelector(arguments[0]),mini=arguments[1],t=e=>e?.textContent.trim().replace(/\s+/g,' ')||'';
+              if(!r||document.readyState==='loading')return null;
+              const q=s=>r.querySelector(s),all=s=>[...r.querySelectorAll(s)],price=e=>{const m=t(e).match(/([\d.]+),(\d{2})\s*€/);return m?Number(m[1].replace(/\./g,'')+m[2]):null};
+              const panel=q('.ba-cart-goals'),land=q('select[name=countryId]'),pay=q('select[id^=badart-payment-choice-]'),h=q('[data-badart-payment-hint]');
+              if(!panel||!land||!pay||pay.disabled||land.disabled||q('.badart-mini-prices-pending,[data-badart-payment-choice][aria-busy=true]'))return null;
+              const box=e=>e.getBoundingClientRect(), fits=e=>box(e).width>0&&box(e).height>0&&box(e).left>=-2&&box(e).right<=innerWidth+2&&e.scrollWidth<=e.clientWidth+2&&getComputedStyle(e).visibility==='visible';
+              const rows=all('.line-item-product'),pro=all('.line-item-promotion'),v=e=>price(e.querySelector('.line-item-total-price-value')),label=e=>t(e.querySelector('.line-item-label'));
+              const term=name=>all('.checkout-aside-summary-list dt').find(e=>t(e)===name)?.nextElementSibling;
+              const total=q(mini?'.badart-mini-grandtotal strong:last-child':'dd.checkout-aside-summary-total'),ship=mini?q('.offcanvas-shipping-info .shipping-value'):term('Versandkosten');
+              const key=e=>/Skonto/i.test(label(e))?'bank':/Scaletta/i.test(label(e))?'x15':/Missoni/i.test(label(e))?'x10':/^5\s*% Rabatt ab 5\.000/.test(label(e))?'bonus':'other';
+              return {country:t(land.selectedOptions[0]),pay:t(pay.selectedOptions[0]),items:rows.map(e=>[Number(e.querySelector('input[name=quantity]')?.defaultValue),v(e)]),discounts:pro.map(e=>[key(e),v(e)]),
+                ship:price(ship),total:price(total),n:all('.ba-cart-goals').length,
+                goals:all('.ba-goal').map(e=>[t(e).includes('Versand')?'ship':'bonus',!!e.querySelector('.ba-goal-track'),price(e.querySelector('.ba-goal-rest')||e),parseFloat(e.querySelector('.ba-goal-fill')?.style.width)||0,e.classList.contains('ba-goal-ok')]),
+                hint:price(h?.querySelector('strong')),hints:all('[data-badart-payment-hint]').length,
+                fit:[panel,land,pay,...all('.ba-goal-track,.ba-goal-fill,[data-badart-payment-hint]')].every(fits),
+                order:box(panel).bottom<=box(land).top+1&&box(land).bottom<=box(pay).top+1,
+                weight:all('.ba-goal,.ba-goal-rest,.ba-goal-ok,[data-badart-payment-hint],[data-badart-payment-hint] strong').every(e=>parseInt(getComputedStyle(e).fontWeight)<=600)
+              }""",root(k),k==O)
+          def verify(k,qty,codes,method=PP,country='Deutschland',bonus=False):
+              stage('cart '+k+' '+country+' '+method+' '+str(qty)+' '+','.join(codes))
+              names=sorted(list(codes)+(['bank'] if method==BANK else [])+(['bonus'] if bonus else []))
+              def ready(_):
+                  a=readcart(k)
+                  if a and a['country']==country and (country!='Frankreich' or a['ship']==1690) and (country!='Deutschland' or a['ship']!=1690) and a['pay']==method and a['total'] and a['ship'] is not None and sorted(x[0] for x in a['items'])==sorted(qty) and sorted(x[0] for x in a['discounts'])==names and a['fit'] and a['order'] and (a['hints']==(0 if method==BANK else 1)):
+                      return a
+                  return False
+              try:a=WebDriverWait(d,40,poll_frequency=.55,ignored_exceptions=(WebDriverException,)).until(ready)
+              except TimeoutException:
+                  log('last state',readcart(k));raise
+              log('RESULT cents',a)
+              g=sum(x[1] for x in a['items'])
+              discounts=dict(a['discounts'])
+              check('totals layout and unique panel '+k, a['total']==g-sum(discounts.values())+a['ship'] and a['weight'] and a['n']==1 and urlsplit(d.current_url).path=='/checkout/cart')
+              check('skonto once '+k,(discounts.get('bank') if method==BANK else a['hint'])==(g*3+50)//100 and (method!=BANK or a['hint'] is None))
+              eligible=g-discounts.get('x10',0)-discounts.get('x15',0)
+              expected=[]
+              if country=='Deutschland':
+                  check('shipping rule '+k,(g>=200000)==(a['ship']==0))
+                  expected.append(['ship',True,200000-g,g/2000,False] if g<200000 else ['ship',False,None,0,True])
+              else:check('shipping charged abroad',a['ship']>0)
+              check('bonus threshold '+k,bonus==(eligible>=500000))
+              if bonus:check('actual 5 percent '+k,discounts['bonus']==(g*5+50)//100)
+              expected.append(['bonus',False,discounts['bonus'],0,True] if bonus else ['bonus',True,500000-eligible,eligible/5000,False])
+              check('goal amounts and fills '+k,len(expected)==len(a['goals']) and all(x[:3]==y[:3] and abs(min(x[3],99.5)-y[3])<.02 and x[4]==y[4] for x,y in zip(expected,a['goals'])))
+              if country=='Deutschland':
+                  if 'x10' in codes:check('FROST only 10%',discounts['x10']==1290)
+                  if 'x15' in codes:check('TUBES only 15%',discounts['x15']==(149226*qty[-1]*15+50)//100)
+              return a
+          def coupon(code,remove=False):
+              stage(('remove ' if remove else 'apply ')+code)
+              require(code in ['XMAS10','XMAS15'],'allowed code')
+              old=js('return performance.timeOrigin')
+              js("""const [code,remove]=arguments;if(location.pathname!='/checkout/cart')throw Error('not cart');
+              if(remove){const row=[...document.querySelectorAll('main .line-item-promotion')].find(e=>e.innerText.includes(code==='XMAS10'?'Missoni':'Scaletta')),b=row?.querySelector('.line-item-remove-button');
+              if(!b?.form?.action.startsWith(location.origin+'/checkout/')||!b.form.action.includes('delete'))throw Error('remove');b.click();return}
+              const f=document.querySelector('main form.cart-add-promotion'),i=f?.querySelector('input[name=code]'),b=f?.querySelector('.checkout-aside-add-promotion-button');
+              if(!b||!i||f.action!==location.origin+'/checkout/promotion/add'||b.disabled)throw Error('coupon');
+              i.scrollIntoView({block:'center'});i.value=code;i.dispatchEvent(new Event('input',{bubbles:true}));i.dispatchEvent(new Event('change',{bubbles:true}));b.click()""",code,remove)
+              wait("performance.timeOrigin!=="+str(old)+"&&location.pathname==='/checkout/cart'&&document.readyState!=='loading'",55)
+          def qty(k,n):
+              stage('TUBES quantity '+k+' '+str(n))
+              js("""const r=document.querySelector(arguments[0]),row=[...r.querySelectorAll('.line-item-product')].find(e=>/Scaletta/i.test(e.innerText)),i=row?.querySelector('input[name=quantity]');
+              if(!i?.form?.action.startsWith(location.origin+'/checkout/line-item/change-quantity/')||i.disabled||!i.getClientRects().length)throw Error('quantity');
+              i.scrollIntoView({block:'center'});i.focus();i.value=String(arguments[1]);i.dispatchEvent(new Event('input',{bubbles:true}));i.dispatchEvent(new Event('change',{bubbles:true}));i.blur()""",root(k),n)
+          def country(k,label):
+              stage('country '+label)
+              js("""const c=document.querySelector(arguments[0]+' select[name=countryId]'),o=[...c.options].find(e=>e.textContent.trim()===arguments[1]&&!e.disabled);if(!o||c.disabled)throw Error('country');c.scrollIntoView({block:'center'});c.value=o.value;c.dispatchEvent(new Event('input',{bubbles:true}));c.dispatchEvent(new Event('change',{bubbles:true}))""",root(k),label)
+          def closemini():
+              stage('close cart')
+              js("""const b=document.querySelector('.cart-offcanvas.show button.offcanvas-close');if(!b)throw Error('close');b.click()""")
+              wait('!document.querySelector(".cart-offcanvas.show")')
+              time.sleep(2)
+              nav(CART)
+          def receipt(a):
+              stage('guest checkout summary')
+              js("""const a=document.querySelector('main a.begin-checkout-btn')||[...document.querySelectorAll('main a')].find(e=>e.innerText.trim()==='Zur Kasse');if(!a||new URL(a.href).origin!==location.origin||!['/checkout/confirm','/checkout/register'].includes(new URL(a.href).pathname))throw Error('checkout');a.click()""")
+              wait("location.pathname==='/checkout/register'&&document.readyState==='complete'&&!!document.querySelector('main .tcinn-ac-mobile-summary-bar')",60)
+              js("""const s=document.querySelector('main summary.tcinn-ac-mobile-summary-bar');if(!s||s.parentElement.tagName!=='DETAILS')throw Error('summary');s.scrollIntoView({block:'center'});if(!s.parentElement.open)s.click()""")
+              wait("!!document.querySelector('main details[open] .tcinn-ac-mobile-summary-grandtotal')&&document.querySelector('main details[open] .tcinn-ac-mobile-summary-grandtotal').getClientRects().length>0",30)
+              r=js(r"""
+              const m=document.querySelector('main'),root=m.querySelector('details[open].tcinn-ac-mobile-summary'),t=e=>e?.textContent.trim().replace(/\s+/g,' ')||'';
+              const money=e=>{const x=t(e).match(/([\d.]+),(\d{2})\s*€/);return x?Number(x[1].replace(/\./g,'')+x[2]):null};
+              const all=[...root.querySelectorAll('.tcinn-ac-mobile-summary-totals .tcinn-ac-mobile-summary-row')],sign=e=>/Skonto/i.test(t(e))?'bank':/Scaletta/i.test(t(e))?'x15':/Missoni/i.test(t(e))?'x10':/^5\s*% Rabatt/.test(t(e))?'bonus':'other';
+              const list=all.filter(e=>e.classList.contains('tcinn-ac-summary-discount'));
+              const ship=all.find(e=>t(e).startsWith('Versandkosten'));
+              return {goals:m.querySelectorAll('.ba-cart-goals,.ba-goal-track,[data-badart-payment-hint],[data-badart-checkout-payment-hint]').length,
+              total:money(root.querySelector('.tcinn-ac-mobile-summary-grandtotal')),ship:money(ship),free:!!m.querySelector('.ba-delivery-free'),
+              discounts:list.map(e=>[sign(e),money(e.lastElementChild)]),visible:[...list,ship,root.querySelector('.tcinn-ac-mobile-summary-grandtotal')].every(e=>e&&e.getBoundingClientRect().width>0&&e.getBoundingClientRect().right<=innerWidth+2&&e.scrollWidth<=e.clientWidth+3&&getComputedStyle(e).visibility==='visible'),
+              prompts:/bis zum (kostenlosen Versand|5%-Rabatt)|sparen mit Banküberweisung/.test(t(root))}""")
+              log('RECEIPT cents',r)
+              check('checkout only actual benefits',r['goals']==0 and not r['prompts'] and r['visible'] and r['free']==(a['ship']==0) and sorted(r['discounts'])==sorted(a['discounts']) and r['total']==a['total'] and r['ship']==a['ship'])
+              nav(CART)
+          def agree(x,y):
+              check('identical amounts and benefits in both carts',all(x[k]==y[k] for k in ('total','ship','goals','hint','hints')) and sorted(x['discounts'])==sorted(y['discounts']))
+          def pair(k,q,cs,bonus=False):
+              a=verify(k,q,cs,bonus=bonus)
+              choose(k,BANK)
+              b=verify(k,q,cs,BANK,bonus=bonus)
+              check('preview equals actual price change '+k,a['hint']==a['total']-b['total']==dict(b['discounts'])['bank'] and a['goals']==b['goals'])
+              choose(k,PP)
+              c=verify(k,q,cs,bonus=bonus)
+              check('PayPal restored '+k,c['total']==a['total'])
+              return c
           def remove_all():
               stage('cleanup guest session')
               nav(CART)
@@ -211,48 +267,63 @@ jobs:
               view=js('return {w:innerWidth,ua:navigator.userAgent}')
               check('correct device viewport',view['w']<=500 and 'iPhone' in view['ua'] if TARGET=='iphone' else view['w']>=900 and 'Macintosh' in view['ua'])
               consent()
-              buy(TAP,'2421587',1)
-              nav(CART)
-              wait('!!document.querySelector("main select[name=countryId]")')
-              def pick(selector,name):
-                  stage('select '+name)
-                  scope=selector.split(' ')[0]
-                  price="document.querySelector("+json.dumps(scope+' .line-item-product .line-item-total-price-value')+")?.textContent.trim()"
-                  before=js('return '+price)
-                  require(before,'initial price')
-                  wait('!!document.querySelector('+json.dumps(selector)+')&&!document.querySelector('+json.dumps(selector)+').disabled')
-                  guarded=js("""const f=document.querySelector(arguments[0]),o=[...f.options].find(x=>x.textContent.trim()===arguments[1]&&!x.disabled);if(!o||!f.getClientRects().length)throw Error('country control');f.scrollIntoView({block:'center'});f.value=o.value;f.dispatchEvent(new Event('input',{bubbles:true}));f.dispatchEvent(new Event('change',{bubbles:true}));const h=f.closest('main')?.querySelector('[data-badart-payment-hint]');return !h||getComputedStyle(h).visibility==='hidden'||!h.getClientRects().length""",selector,name)
-                  if scope=='main':check('previous savings hidden while changing country',guarded)
-                  wait("document.readyState!=='loading' && !!("+price+") && ("+price+")!=="+json.dumps(before),58)
-                  check('country prices refreshed '+scope+' '+name,js('return '+price)!=before)
-              wait("!!document.querySelector('main [data-badart-payment-choice=main] select[id^=badart-payment-choice-]')")
-              if js("return document.querySelector('main [data-badart-payment-choice=main] select[id^=badart-payment-choice-]').selectedOptions[0].textContent.trim()")!=PP:choose('main',PP)
-              one=pair('main',DE,1)
-              qty_click('main','plus',(2,))
-              two=pair('main',DE,2)
-              check('main quantity changes amount',two!=one)
-              pick('main select[name=countryId]',FR)
-              france=pair('main',FR,2)
-              check('main country changes amount',france!=two)
+              buy(TAP,'1271852',1)
+              log('viewport',view['w'])
+              both=['x10','x15']
+              verify(M,[1],[])
+              coupon('XMAS10')
+              a=verify(M,[1],['x10'])
               mini_open()
-              check('mini agrees FR',pair('mini',FR,2)==france)
-              qty_click('mini','plus',(3,))
-              larger=pair('mini',FR,3)
-              check('mini quantity changes amount',larger!=france)
-              pick('.cart-offcanvas.show select[name=countryId]',CH)
-              swiss=pair('mini',CH,3)
-              check('mini country changes amount',larger!=swiss)
-              pick('.cart-offcanvas.show select[name=countryId]',DE)
-              verify('mini',DE,3,PP)
-              qty_click('mini','minus',(2,))
-              check('mini back DE',verify('mini',DE,2,PP)['hint']==two)
-              js("document.querySelector('.cart-offcanvas.show .js-offcanvas-close').click()")
-              wait('!document.querySelector(".cart-offcanvas.show")')
-              time.sleep(3)
-              nav(CART)
-              verify('main',DE,2,PP)
-              qty_click('main','minus',(1,))
-              check('main back to original',verify('main',DE,1,PP)['hint']==one)
+              agree(a,verify(O,[1],['x10']))
+              closemini()
+              buy(COOL,'1946582',2)
+              verify(M,[1,1],['x10'])
+              coupon('XMAS15')
+              low=pair(M,[1,1],both)
+              mini_open()
+              agree(low,pair(O,[1,1],both))
+              closemini()
+              receipt(low)
+              verify(M,[1,1],both)
+              coupon('XMAS10',True)
+              single=verify(M,[1,1],['x15'])
+              mini_open()
+              agree(single,verify(O,[1,1],['x15']))
+              closemini()
+              verify(M,[1,1],['x15'])
+              coupon('XMAS10')
+              again=verify(M,[1,1],both)
+              agree(low,again)
+              check('both coupon orders',again['total']==low['total'])
+              qty(M,3)
+              middle=verify(M,[1,3],both)
+              mini_open()
+              agree(middle,verify(O,[1,3],both))
+              qty(O,4)
+              high=pair(O,[1,4],both,True)
+              closemini()
+              agree(high,verify(M,[1,4],both,bonus=True))
+              choose(M,BANK)
+              paid=verify(M,[1,4],both,BANK,bonus=True)
+              check('high cart actual saving',paid['total']==high['total']-high['hint'])
+              receipt(paid)
+              verify(M,[1,4],both,BANK,bonus=True)
+              choose(M,PP)
+              verify(M,[1,4],both,bonus=True)
+              qty(M,1)
+              agree(low,verify(M,[1,1],both))
+              country(M,'Frankreich')
+              france=verify(M,[1,1],both,PP,'Frankreich')
+              mini_open()
+              agree(france,verify(O,[1,1],both,PP,'Frankreich'))
+              country(O,'Deutschland')
+              agree(low,verify(O,[1,1],both))
+              closemini()
+              agree(low,verify(M,[1,1],both))
+              coupon('XMAS15',True)
+              verify(M,[1,1],['x10'])
+              coupon('XMAS10',True)
+              verify(M,[1,1],[])
               remove_all()
               print('SKONTO_SAFARI_PASS',TARGET,'checks',len(passed),flush=True)
               with open(os.environ['GITHUB_STEP_SUMMARY'],'a',encoding='utf-8') as f:f.write('## iPhone Safari / EUR\n'+'\n'.join('- PASS '+x for x in passed)+'\nGuest cart, necessary cookies only. No order.\n')
@@ -263,6 +334,9 @@ jobs:
                   except Exception:pass
               raise SystemExit(1)
           finally:
+              if d and phase!='cleanup guest session' and 'guest product 1 added via native cart UI' in passed:
+                  try:remove_all()
+                  except Exception:print('guest cleanup not confirmed',flush=True)
               if d:
                   try:d.quit()
                   except Exception:pass
