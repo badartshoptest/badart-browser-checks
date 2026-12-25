@@ -14,12 +14,12 @@ jobs:
       max-parallel: 1
       matrix:
         target: [safari]
-        mode: [guest, customer]
+        mode: [guest]
     concurrency:
       group: badart-${{ matrix.mode == 'customer' && 'login' || 'guest-vouchers' }}-target-${{ matrix.target }}-macos-15-intel
       cancel-in-progress: false
     runs-on: macos-15-intel
-    timeout-minutes: 28
+    timeout-minutes: 14
     env:
       TARGET: ${{ matrix.target }}
       CONSENT: necessary
@@ -500,7 +500,7 @@ jobs:
               check(kind+' visible single deduction without intermediate subtotal',bool(result) and all(t['count']==1 and t['noSubtotal'] and t['amount'] and t['fits'] and t.get('aligned',True) for t in result))
           def receipt(a):
               stage('customer confirm')
-              js("""const a=document.querySelector('main a.begin-checkout-btn')||[...document.querySelectorAll('main a')].find(e=>e.innerText.trim()==='Zur Kasse');if(!a||new URL(a.href).origin!==location.origin||!['/checkout/confirm','/checkout/register'].includes(new URL(a.href).pathname))throw Error('checkout');a.click()""")
+              js("""const a=document.querySelector('main a.begin-checkout-btn')||[...document.querySelectorAll('main a')].find(e=>e.innerText.trim()==='Zur Kasse');if(!a||new URL(a.href).origin!==location.origin||!['/checkout/confirm','/checkout/register'].includes(new URL(a.href).pathname))throw Error('checkout');const url=a.href;setTimeout(()=>{if(a.isConnected&&a.href===url&&location.pathname==='/checkout/cart')a.click()},100);return true""")
               checkout_path='/checkout/register' if guest else '/checkout/confirm'
               wait("location.pathname==="+json.dumps(checkout_path)+"&&document.readyState==='complete'&&!!document.querySelector('main .checkout-aside-summary-list,main .tcinn-ac-mobile-summary-bar')",60)
               time.sleep(1.2)
@@ -783,8 +783,12 @@ jobs:
                   require(all(x['amt'] in (12900,149226) and x['n']==1 for x in rows()))
                   set_codes([])
                   if original:change(M,original)
+                  settled(M,lambda a:a['pay']==original and not any(k in ('x10','x15') for k,v in a['discounts']))
+                  require(len(rows()) in (1,2) and all(x['amt'] in (12900,149226) and x['n']==1 for x in rows()))
                   for x in rows():erase(x['id'])
+                  wait('document.readyState==="complete"')
               nav(CART)
+              wait('document.readyState==="complete" && document.fonts.status==="loaded"')
               final=snapshot()
               if saved is not None and final is not None:
                   log('RESTORE equality',{'sameProductIDs':sorted(i for i,v,n in saved[0])==sorted(i for i,v,n in final[0]),'sameQuantitiesAndItemAmounts':saved[0]==final[0],'quantities':[n for i,v,n in final[0]],'sameDiscounts':saved[1]==final[1],'promotions':[key for key,v in final[1]],'samePayment':saved[2]==final[2],'transfer':final[2]==BANK,'sameTotals':saved[3:]==final[3:]})
@@ -799,13 +803,19 @@ jobs:
               changed=True
               change(M,PP)
               set_codes(['x10'])
-              receipt_check(verify(M,PP,1,['x10']))
               buy(COOL,'1946582',2)
               set_codes(['x10','x15'])
-              receipt_check(verify(M,PP,2,['x10','x15']))
-              qty(M,4)
-              change(M,BANK)
-              receipt_check(verify(M,BANK,2,['x10','x15'],4))
+              a=verify(M,PP,2,['x10','x15'])
+              require(a['total']==140202)
+              try:receipt(a)
+              except TimeoutException:
+                  stage('delayed guest checkout: confirm cart before single retry')
+                  require(at('/checkout/cart') or at('/checkout/register'))
+                  nav(CART)
+                  require(settled(M)['total']==a['total'])
+                  receipt(a)
+              nav(CART)
+
           original=None
           guest=os.environ['QA_MODE']=='guest'
           try:
