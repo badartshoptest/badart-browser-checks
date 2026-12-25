@@ -499,8 +499,13 @@ jobs:
               stage('remove identified test item')
               require(at('/checkout/cart') and re.fullmatch('[a-f0-9]{32}',item))
               n=len(rows())
-              require(js("""const b=[...document.querySelectorAll('main .line-item-product.is-default .line-item-remove-button')].filter(b=>b.form?.action===location.origin+'/checkout/line-item/delete/'+arguments[0]);if(b.length!==1)return false;b[0].click();return true""",item))
-              wait(lambda:at('/checkout/cart') and js("return document.readyState!=='loading'") and len(rows())==n-1)
+              prior={x['id'] for x in rows()}
+              require(len(prior)==n and item in prior)
+              js("""const b=[...document.querySelectorAll('main .line-item-product.is-default .line-item-remove-button')].filter(b=>b.form?.action===location.origin+'/checkout/line-item/delete/'+arguments[0]);if(b.length!==1)throw Error('missing item');const button=b[0],action=button.form.action;setTimeout(()=>{if(button.isConnected&&button.form.action===action)button.click()},100);""",item)
+              stage('wait for updated cart after removal')
+              wait('location.pathname==="/checkout/cart"&&document.readyState!=="loading"&&!!document.querySelector("main")&&document.querySelectorAll("main .line-item-product.is-default").length==='+str(n-1),55)
+              require({x['id'] for x in rows()}==prior-{item})
+              if n>1:wait(lambda:readcart(M))
           def match_product(item,add=False):
               return js("""const [id,add]=arguments;
               const buttons=[...document.querySelectorAll('form[action$="/checkout/line-item/add"] button.btn-buy')].filter(b=>b.form.action===location.origin+'/checkout/line-item/add'&&!b.disabled&&b.getClientRects().length&&b.innerText.trim()==='In den Warenkorb'&&[...b.form.elements].some(e=>e.name.endsWith('[referencedId]')&&e.value===id)&&[...b.form.elements].some(e=>e.name.endsWith('[quantity]')&&Number(e.value)===1));
@@ -510,7 +515,7 @@ jobs:
                   if item in [x['id'] for x in rows()]:continue
                   nav(url)
                   wait(lambda:match_product(item))
-                  require(match_product(item,True))
+                  match_product(item,True)
                   try:wait("!!document.querySelector('.cart-offcanvas.show .line-item-product')",18)
                   except TimeoutException:time.sleep(2)
                   nav(CART)
@@ -555,7 +560,7 @@ jobs:
                   change(M,PP)
                   set_codes(both)
                   if len(prices)==5:
-                      compare(5,both)
+                      verify(M,PP,5,both)
                       stage('check reversible product selection')
                       for x in rows():
                           if x['amt'] in [234365,409091]:
@@ -666,7 +671,8 @@ jobs:
               email=password=None
               test()
           except Exception as exc:
-              report('INCOMPLETE',step,type(exc).__name__)
+              import traceback
+              report('INCOMPLETE',step,type(exc).__name__,*[f.lineno for f in traceback.extract_tb(exc.__traceback__) if f.filename=='<stdin>'])
               issues.append('incomplete')
           finally:
               if changed:
