@@ -13,7 +13,7 @@ jobs:
       fail-fast: false
       max-parallel: 1
       matrix:
-        target: [safari]
+        target: [safari, iphone]
         mode: [customer]
     concurrency:
       group: badart-${{ matrix.mode == 'customer' && 'login' || 'guest-vouchers' }}-target-safari-macos-15-intel
@@ -618,9 +618,14 @@ jobs:
               const marks=performance.getEntriesByType('mark').filter(e=>/^badart-(?:summary-first-pass|address-start|address-end|assets-ready)$/.test(e.name)).map(e=>[e.name,Math.round(e.startTime)]);
               const addr=document.querySelector('main select[id^=badart-shipping-address-]');
               const head=[...document.scripts].find(s=>s.src.includes('/js/storefront/storefront.js'));
-              return {type:nav.type,head:head?.defer,marks,addr:!!addr&&!addr.disabled&&!!addr.value,details};
+              const hints=Array.from(document.querySelectorAll('link[data-ba-checkout-asset]'),el=>el.href);
+              const timing=hints.map(h=>resources.filter(r=>r.name===h));
+              const preload={count:hints.length,started:timing.filter(x=>x.length).length,loaded:timing.filter(x=>x.some(r=>r.responseEnd>0)).length,repeat:timing.filter(x=>x.filter(r=>r.transferSize>0).length>1).length,bad:timing.filter(x=>x.some(r=>r.responseStatus>=400)).length,first:Math.round(Math.min(...timing.flat().map(x=>x.startTime),nav.loadEventEnd)),last:Math.round(Math.max(...timing.flat().map(x=>x.responseEnd),0))};
+              return {preload,type:nav.type,head:head?.defer,marks,addr:!!addr&&!addr.disabled&&!!addr.value,details};
               """)
               log('PERF assets '+name+' '+str(i),extra)
+              p=extra['preload']
+              check('versioned checkout assets start early '+name,p['count']==(7 if name=='cart' else 8) and not p['bad'] and not p['repeat'] and p['loaded']==p['count'] and p['first']<=state['firstPass'])
               if name=='cart':check('confirmed address selector',extra['addr'])
               check('summary prepared before DOM ready '+name,0<state['firstPass'] and state['ahead']>=0)
               check('LIVE version and no blue shipping warning '+name,state['marker'] and not state['blue'])
