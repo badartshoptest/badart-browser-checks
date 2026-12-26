@@ -621,9 +621,15 @@ jobs:
               const hints=Array.from(document.querySelectorAll('link[data-ba-checkout-asset]'),el=>el.href);
               const timing=hints.map(h=>resources.filter(r=>r.name===h));
               const preload={count:hints.length,started:timing.filter(x=>x.length).length,loaded:timing.filter(x=>x.some(r=>r.responseEnd>0)).length,repeat:timing.filter(x=>x.filter(r=>r.transferSize>0).length>1).length,bad:timing.filter(x=>x.some(r=>r.responseStatus>=400)).length,first:Math.round(Math.min(...timing.flat().map(x=>x.startTime),nav.loadEventEnd)),last:Math.round(Math.max(...timing.flat().map(x=>x.responseEnd),0))};
-              return {preload,type:nav.type,head:head?.defer,marks,addr:!!addr&&!addr.disabled&&!!addr.value,details};
+              const testStyles=Array.from(document.querySelectorAll('style')).filter(s=>s.textContent.includes('body.ba-smart-test')).length;
+              const cssAddress=document.getElementById('badart-payment-style-v4')?.textContent.includes('main .badart-main-country{grid-template-columns');
+              const cols=addr?getComputedStyle(addr.closest('.badart-main-country')).gridTemplateColumns.split(' ').length:0;
+              const groups=!!document.querySelector('.col-huebert-attributes'),palette=!!document.getElementById('ba-test-cart-attributes-style');
+              return {testStyles,cssAddress,cols,groups,palette,preload,type:nav.type,head:head?.defer,marks,addr:!!addr&&!addr.disabled&&!!addr.value,details};
               """)
               log('PERF assets '+name+' '+str(i),extra)
+              check('cart and checkout scoped styles '+name,extra['cssAddress'] and extra['testStyles']==0 and (extra['groups'] or not extra['palette']))
+              if name=='cart':check('responsive address layout',extra['cols']==(1 if TARGET=='iphone' else 2))
               p=extra['preload']
               check('versioned checkout assets start early '+name,p['count']==(7 if name=='cart' else 8) and not p['bad'] and not p['repeat'] and p['loaded']==p['count'] and p['first']<=state['firstPass'])
               if name=='cart':check('confirmed address selector',extra['addr'])
