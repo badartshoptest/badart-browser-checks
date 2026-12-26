@@ -151,6 +151,7 @@ jobs:
               assert cap['browserName'].lower()=='safari'
               if TARGET=='safari':d.set_window_size(1366,950)
               else:assert cap['platformName'].lower()=='ios'
+              log('Simulator',json.loads(Path('mobile-capabilities.json').read_text())['appium:deviceName'])
               d.get(BASE+'/liefer-und-versandkosten')
               assert js("return /iPhone/.test(navigator.userAgent)&&innerWidth<510" if TARGET=='iphone' else "return /Macintosh/.test(navigator.userAgent)&&innerWidth>=900")
               consent()
@@ -162,35 +163,46 @@ jobs:
               consent()
               time.sleep(1)
               assert js("return arguments[0].matches('a.product-detail-tax-link[data-ajax-modal]')",link)
-              js("""window.shippingQA=[];for(const ev of ['touchstart','click'])document.addEventListener(ev,e=>window.shippingQA.push([ev,e.isTrusted,e.target.tagName,e.target.className?.toString().slice(0,70)]),true)""")
+              from selenium.webdriver.common.actions.action_builder import ActionBuilder
+              from selenium.webdriver.common.actions.pointer_input import PointerInput
+              js("""window.shippingQA=[];for(const ev of ['pointerdown','touchstart','click'])window.addEventListener(ev,e=>window.shippingQA.push([ev,e.isTrusted,e.target.tagName,e.target.className?.toString().slice(0,70)]),true)""")
               opened="!!document.querySelector('.modal.show #ba-lieferung')"
-              for attempt in range(3):
+              for method in ['touch','element','touch-element','mouse']:
+                  if js('return '+opened):break
                   js("arguments[0].scrollIntoView({block:'center',behavior:'instant'})",link)
                   time.sleep(1.3)
-                  hit=js("""const a=arguments[0],r=a.getClientRects()[0],e=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);return [a.contains(e),e?.tagName,e?.className,Math.round(r.y),innerHeight,visualViewport.height,document.readyState]""",link)
-                  log('Target before tap',hit)
+                  hit=js("""const a=arguments[0],r=a.getClientRects()[0],x=Math.floor(r.x+r.width/2),y=Math.floor(r.y+r.height/2),e=document.elementFromPoint(x,y);return [a.contains(e),x,y,innerHeight,visualViewport.height,document.readyState]""",link)
+                  log('Target before tap',method,hit)
                   if not hit[0]:
                       consent()
                       time.sleep(2)
                       continue
                   try:
-                      if attempt==2: js("arguments[0].click()",link)
-                      else:link.click()
-                      wait(opened,16)
+                      if method=='element':
+                          link.click()
+                      else:
+                          pointer=PointerInput('mouse' if method=='mouse' else 'touch','input'+method)
+                          actions=ActionBuilder(d,mouse=pointer,duration=100)
+                          a=actions.pointer_action
+                          if method=='touch-element':a.move_to(link)
+                          else:a.move_to_location(hit[1],hit[2])
+                          a.pointer_down().pause(.12).pointer_up()
+                          actions.perform()
+                      wait(opened,10)
                   except Exception as exc:
-                      log('Tap diagnostics',type(exc).__name__,js("""return [window.shippingQA,location.pathname.startsWith('/widgets/'),document.querySelector('.modal')?.className,document.querySelector('.offcanvas')?.className,!!document.querySelector('#ba-lieferung')]"""))
+                      log('Tap diagnostics',type(exc).__name__,str(exc)[:120],js("return window.shippingQA"))
                       if js("return "+opened):break
-                      if attempt==2:raise
                       continue
                   break
-              wait(opened,5)
-              log('Modal opening',attempt+1,js("return window.shippingQA"))
+              wait(opened,8)
+              events=js("return window.shippingQA")
+              log('Modal opening',method,events)
+              assert any(event[1] and event[0] in ('touchstart','click') and 'product-detail-tax-link' in str(event[3]) for event in events)
               time.sleep(.7)
               test('modal')
               js("arguments[0].click()",link)
-              wait("!!document.querySelector('.modal.show #ba-lieferung')")
+              wait(opened)
               log('PASS',TARGET,'reopened')
-              assert attempt<2,'Only scripted click opened the dialog'
           finally:
               d.quit()
           PY
