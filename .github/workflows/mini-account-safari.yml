@@ -8,12 +8,12 @@ permissions:
 jobs:
   safari:
     if: github.repository == 'badartshoptest/badart-browser-checks' && github.event.repository.private == false && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && github.ref == 'refs/heads/qa/cart-payments-safari-2026-12-24'
-    name: Safari early cart and checkout ${{ matrix.mode }} ${{ matrix.target }}
+    name: iPhone Safari cart and checkout ${{ matrix.mode }} ${{ matrix.target }}
     strategy:
       fail-fast: false
       max-parallel: 2
       matrix:
-        target: [safari]
+        target: [iphone]
         mode: [guest, customer]
     concurrency:
       group: badart-${{ matrix.mode == 'customer' && 'login' || 'guest-vouchers' }}-target-safari-macos-15-intel
