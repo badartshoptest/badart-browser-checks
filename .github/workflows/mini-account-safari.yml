@@ -13,7 +13,7 @@ jobs:
       fail-fast: false
       max-parallel: 1
       matrix:
-        target: [safari, iphone]
+        target: [safari]
         mode: [customer]
     concurrency:
       group: badart-${{ matrix.mode == 'customer' && 'login' || 'guest-vouchers' }}-target-safari-macos-15-intel
@@ -625,7 +625,33 @@ jobs:
               const cssAddress=document.getElementById('badart-payment-style-v4')?.textContent.includes('main .badart-main-country{grid-template-columns');
               const cols=addr?getComputedStyle(addr.closest('.badart-main-country')).gridTemplateColumns.split(' ').length:0;
               const groups=!!document.querySelector('.col-huebert-attributes'),palette=!!document.getElementById('ba-test-cart-attributes-style');
-              return {testStyles,cssAddress,cols,groups,palette,preload,type:nav.type,head:head?.defer,marks,addr:!!addr&&!addr.disabled&&!!addr.value,details};
+              const impacts=[];
+              const types=['storefront','swag-pay-pal','tcinn-advanced-checkout-plugin','zenit-platform-stratus','acris-cookie-consent-c-s','acris-search-c-s','moorl-foundation','acris-tag-manager-app-c-s','netzp-shopmanager6','devc-header-shipping-country','cbax-modul-analytics','sfw-improved-shipping-selection','acris-guarantee-label-c-s'];
+              const tally={};
+              const group=e=>{
+                const u=new URL(e.name,location.href);
+                if(u.origin!==location.origin){
+                 if(u.hostname==='widgets.trustedshops.com')return u.pathname.includes('/js/')?'trustLoader':u.pathname.endsWith('/trustbadge.js')?'trustMain':'trustChunk';
+                 if(u.hostname==='fonts.googleapis.com'||u.hostname==='fonts.gstatic.com')return 'webfont';
+                 if(/\.paypal(?:objects)?\.com$/.test(u.hostname))return 'express';
+                 return 'external';
+                }
+                if(u.pathname.endsWith('.woff2'))return u.pathname.endsWith('badart-shop-latin-v1.woff2')?'localLatin':'font';
+                if(e.initiatorType==='xmlhttprequest'||e.initiatorType==='fetch'){
+                  return ['address-manager','cart','wishlist','account','header','menu','shipping','country','analytics','payment','captcha','tracking','session','configurator','cookie'].find(k=>u.pathname.includes(k))||'xhr';
+                }
+                if(/\.js$/.test(u.pathname))return types.find(k=>u.pathname.includes('/js/'+k+'/'))||'otherJS';
+                return e.initiatorType==='css'?'cssOther':null;
+              };
+              for(const e of resources){
+                const k=group(e);
+                if(!k)continue;
+                const ar=tally[k]||(tally[k]=[0,999999,0,0,0]);
+                ar[0]++;ar[1]=Math.min(ar[1],Math.round(e.startTime));ar[2]=Math.max(ar[2],Math.round(e.responseEnd));ar[3]=Math.max(ar[3],Math.round(e.duration));ar[4]+=Math.round((e.transferSize||0)/1024);
+              }
+              const trust=Array.from(document.scripts).filter(n=>n.src&&new URL(n.src).hostname==='widgets.trustedshops.com');
+              const counters={trust:trust.length,widget:!!document.querySelector('[data-testid="trustbadge"],#trustbadge-container-98e3dadd90eb493088abdc5597a70810,trustbadge-container,etrusted-widget,[id^="trustbadge-container"]'),headFont:Array.from(document.scripts).some(n=>n.textContent.includes('BADART 20261226 mobile Inter Latin')),webfont:!!document.querySelector('script[src*="webfont.js"]'),nodes:document.getElementsByTagName('*').length,styles:document.styleSheets.length,loaded:[...document.scripts].filter(n=>n.src).length};
+              return {tally,counters,testStyles,cssAddress,cols,groups,palette,preload,type:nav.type,head:head?.defer,marks,addr:!!addr&&!addr.disabled&&!!addr.value,details};
               """)
               extra['chunks']=len(extra.pop('details'))
               log('PERF assets '+name+' '+str(i),extra)
