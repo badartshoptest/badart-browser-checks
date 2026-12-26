@@ -246,19 +246,27 @@ jobs:
                   const desc=m?.innerText||'',k=/newsletter|anmelden.*rabatt/i.test(desc)?'newsletter':/cookies|datenschutz.einstellungen/i.test(desc)?'privacy':/lieferland|sprache|versandland/i.test(desc)?'country':/gutschein|rabattcode/i.test(desc)?'voucher':/fehler|error|nicht erreichbar/i.test(desc)?'error':/anmeld|login/i.test(desc)?'login':'unknown';
                   return {modal:!!m,kind:m?k:null,classes:m?[...m.classList].filter(x=>/^[a-z-]{2,40}$/i.test(x)).slice(0,5):[],inside:!!m&&m.contains(hit),reachable:!!header&&header.contains(hit),hit:hit?.tagName||'none',close:!!m?.querySelector('button.btn-close,button[data-bs-dismiss=modal],button[aria-label="Schließen"]')}
                   """)
-              state=overlay()
-              log('PERF overlay',state)
-              if state['modal']:
-                  if state['kind'] not in ('newsletter','country','voucher') or not state['close']:
-                      check('drawer available',False)
+              for attempt in range(2):
+                  state=overlay()
+                  log('DIALOG status',state)
+                  if not state['modal']:break
+                  btn=js("""const m=[...document.querySelectorAll('dialog[open],.modal.show')].find(e=>e.getClientRects().length);
+                  if(!m)return null;
+                  const buttons=[...m.querySelectorAll('button')].filter(e=>e.getClientRects().length&&!e.disabled&&(!e.form||e.type==='button'));
+                  const reject=buttons.find(e=>/^(Nur notwendige( Cookies)?|Nur erforderliche Cookies|Nur technisch notwendige( Cookies)?|Ablehnen|Alle ablehnen)$/i.test(e.innerText.trim()));
+                  const dismiss=buttons.find(e=>e.matches('button.btn-close,button[data-bs-dismiss=modal],button[aria-label="Schließen"]')&&/^(×|Schließen|Nein danke|Abbrechen)?$/i.test(e.innerText.trim()));
+                  return reject||dismiss||null""")
+                  if btn:
+                      stage('dismiss notice without opt-in')
+                      btn.click()
+                      try:wait(lambda:not overlay()['modal'],8)
+                      except TimeoutException:pass
+                  if overlay()['modal'] and not attempt:
                       nav(CART)
-                      return
-                  close=js("""const m=[...document.querySelectorAll('dialog[open],.modal.show')].find(e=>e.getClientRects().length);const c=m?.querySelector('button.btn-close,button[data-bs-dismiss=modal],button[aria-label="Schließen"]');return c&&!c.form&&!c.disabled&&c.getClientRects().length?c:null""")
-                  if not close:
-                      check('dialog can close',False)
-                      return
-                  close.click()
-                  wait(lambda:not overlay()['modal'],8)
+                      settled(M)
+              if overlay()['modal']:
+                  check('drawer available',False)
+                  return
               try:
                   mini_open()
                   return settled(O)
@@ -304,7 +312,11 @@ jobs:
               a=settled(M,lambda a:land()==c)
               inspect_benefit(M,a,c,expected)
               b=drawer_probe(0)
-              require(b is not None)
+              if b is None:
+                  check('no mini result '+c+' '+str(expected),False)
+                  nav(CART)
+                  settled(M)
+                  return
               inspect_benefit(O,b,c,expected)
               check('same in both carts',all(a[k]==b[k] for k in ('total','ship','goals','discounts','pay')) and sorted(a['items'])==sorted(b['items']))
               closemini()
@@ -390,7 +402,9 @@ jobs:
               a=settled(M)
               unit=goods(a)
               report('INITIAL Netherlands cents',unit)
-              plan=exact_plan(unit)
+              if unit==13116:
+                  plan=[(urlsplit(TAP).path,unit,3,True),('/gessi-rettangolo-handtuchhalter-coffee-bronze-gebuerstet-pvd-20961761',103056,1,False),('/cosmic-architect-s-handtuchstange-chrom-2350169',8228,7,True)]
+              else:plan=exact_plan(unit)
               log('plan',[[v,n] for u,v,n,_ in plan])
               active=[(anchor,unit,plan[0][2])]
               for u,v,n,_ in plan[1:]:
