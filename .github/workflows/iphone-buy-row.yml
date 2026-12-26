@@ -1,0 +1,133 @@
+name: BADART iPhone Safari - Mengenfeld und Warenkorbbutton
+on:
+  push:
+    branches: ['qa/iphone-buy-row-2026-12-26']
+    paths: ['.github/workflows/iphone-buy-row.yml']
+permissions:
+  contents: read
+jobs:
+  safari:
+    if: github.repository == 'badartshoptest/badart-browser-checks' && github.event.repository.private == false && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && github.ref == 'refs/heads/qa/iphone-buy-row-2026-12-26'
+    name: Kaufzeile LIVE iPhone Safari
+    concurrency:
+      group: badart-iphone-buy-row
+      cancel-in-progress: false
+    runs-on: macos-15-intel
+    timeout-minutes: 25
+    env:
+      TARGET: iphone
+      IOS_BACKEND: native
+      CONSENT: necessary
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: 8323f60e4e1396c0ba3107f42c8fbbbf90dd46d8
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.13'
+      - name: Native Safari on iPhone simulator
+        timeout-minutes: 12
+        run: |
+          python -m pip install --disable-pip-version-check -r requirements.txt
+          sudo /usr/bin/safaridriver --enable
+          python mobile_setup.py
+      - name: Public product controls only - no cart submission
+        run: |
+          python -u - <<'PY'
+          from check_shop import create_driver
+          from pathlib import Path
+          from urllib.parse import urlsplit
+          from selenium.webdriver.support.ui import WebDriverWait
+          import time, json, os, sys
+          pages={
+            "GOCCIA": "https://www.badart-shop.de/gessi-goccia-freies-ablaufventil-fuer-waschbecken-ohne-ueberlauf-anschluss-1-1-4-zoll-kupfer-pvd-01391030",
+            "FROST": "https://www.badart-shop.de/frost-unu-bukto-kleiderstaender-628mm-ohne-raeder-schwarz-matt-edelstahl-poliert-u6002-b",
+            "CEA": "https://www.badart-shop.de/cea-fre18-stabhandbrause-mit-brauseschlauch-aus-silikongummi-schlauchlaenge-150cm-ohne-wandanschlussbogen-und-brausehalter-schlauchfarbe-weiss-kupfer-satiniert-fre18wps",
+            "VITA": "https://www.badart-shop.de/gessi-vita-gessi-multifunktionsspender-mit-digitalem-wahlschalter-und-einhebelmischer-mit-schwenkbarem-auslauf-zu-kombinieren-mit-kuehleinheit-60802-und-oder-heisswassereinheit-60806-warmes-bronze-gebuerstet-pvd-60720726",
+            "Quooker": "https://www.badart-shop.de/quooker-pro3-fusion-square-kochendwasserspender-fuer-warmwasseranschluss-edelstahl-3fsrvs"
+          }
+          caps=json.loads(Path('mobile-capabilities.json').read_text())
+          print('QA simulator',caps['appium:deviceName'],caps['appium:platformVersion'])
+          d=create_driver()
+          d.set_page_load_timeout(55)
+          wait=WebDriverWait(d,24,poll_frequency=.5)
+          js=d.execute_script
+          row='main .product-detail-form-container form.buy-widget .buy-widget-container'
+          cookie="""const bs=[...document.querySelectorAll('button')].filter(e=>e.getClientRects().length&&getComputedStyle(e).visibility==='visible'&&!e.disabled&&e.innerText.trim()==='Nur erforderliche Cookies');if(arguments[0]&&bs.length===1)bs[0].click();return bs.length;"""
+          layout="""
+          const q=document.querySelector(arguments[0]),g=q.querySelector('.product-detail-quantity-group'),buy=q.querySelector('button.btn-buy');
+          const n=g.querySelector('input[type=number]'),m=g.querySelector('.js-btn-minus'),p=g.querySelector('.js-btn-plus');
+          const rect=e=>e.getBoundingClientRect(),r=rect(g),b=rect(buy),s=getComputedStyle(g),nr=rect(n);
+          const inside=(box,e)=>{const a=rect(e);return a.left>=box.left-1&&a.right<=box.right+1&&a.top>=box.top-1&&a.bottom<=box.bottom+1&&a.width>0&&a.height>0};
+          const hit=(el,f=.5)=>{const a=rect(el);return el.contains(document.elementFromPoint(a.left+a.width*f,a.top+a.height*.5))};
+          const size=e=>{const a=rect(e);return [a.left,a.top,a.width,a.height].map(Math.round)};
+          const icons=[m,p].map(e=>e.querySelector('.icon')||e.querySelector('svg'));
+          const checks={
+           iphone:/iPhone/.test(navigator.userAgent)&&innerWidth<=450,
+           oneRow:Math.abs(r.top+r.height/2-b.top-b.height/2)<=2&&b.left-r.right>=4&&r.left>=0&&b.right<=document.documentElement.clientWidth+1,
+           round:[s.borderTopLeftRadius,s.borderTopRightRadius,s.borderBottomLeftRadius,s.borderBottomRightRadius].every(v=>parseFloat(v)>=r.height/2)&&parseFloat(s.borderRightWidth)>=1,
+           bounds:[m,n,p].every(e=>inside(r,e))&&rect(m).right<=nr.left+1&&nr.right<=rect(p).left+1,
+           icons:icons.every((e,i)=>e&&inside(rect([m,p][i]),e)&&rect(e).width>=12)&&r.right-rect(icons[1]).right>3,
+           controls:hit(m)&&hit(n)&&hit(p)&&nr.width>=32&&nr.height>=40,
+           centered:Math.abs(nr.left+nr.width/2-r.left-r.width/2)<=1&&Math.abs(nr.top+nr.height/2-r.top-r.height/2)<=1&&getComputedStyle(n).paddingTop===getComputedStyle(n).paddingBottom&&getComputedStyle(n).textAlign==='center',
+           noUnit:[...g.querySelectorAll('.input-group-text')].every(e=>e.getClientRects().length===0),
+           button:!buy.disabled&&b.height>=44&&b.width>=118&&buy.scrollWidth<=buy.clientWidth+1&&buy.scrollHeight<=buy.clientHeight+1&&[.15,.5,.85].every(f=>hit(buy,f))&&/In den Warenkorb/i.test(buy.innerText),
+           noOverflow:document.documentElement.scrollWidth<=document.documentElement.clientWidth+1
+          };
+          return {width:innerWidth,group:size(g),plus:size(p),button:size(buy),gap:Math.round(b.left-r.right),checks:checks};
+          """
+          def center():
+              js("document.querySelector(arguments[0]).scrollIntoView({block:'center',behavior:'instant'})",row)
+              time.sleep(1.2)
+          def amount():
+              return js("return document.querySelector(arguments[0]+' .product-detail-quantity-group input[type=number]').value",row)
+          def press(which):
+              return js("""const e=document.querySelector(arguments[0]+' .js-btn-'+arguments[1]);
+              const r=e.getBoundingClientRect();if(e.disabled||!e.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)))return false;
+              e.click();return true;""",row,which)
+          accepted=False
+          passed=[]
+          try:
+              for name,url in pages.items():
+                  try:
+                      print('QA start',name)
+                      d.get(url)
+                      assert urlsplit(d.current_url).hostname=='www.badart-shop.de'
+                      wait.until(lambda _:js("return !!document.querySelector(arguments[0]+' .btn-buy')",row))
+                      if not accepted:
+                          wait.until(lambda _:js(cookie,False)==1)
+                      if js(cookie,False)==1:
+                          assert js(cookie,True)==1
+                          wait.until(lambda _:js(cookie,False)==0)
+                          accepted=True
+                          print('QA necessary cookies only')
+                      time.sleep(2)
+                      center()
+                      data=js(layout,row)
+                      if not all(data['checks'].values()):
+                          center()
+                          data=js(layout,row)
+                      print('QA layout',name,json.dumps(data))
+                      a=amount()
+                      ok=press('plus')
+                      time.sleep(.65)
+                      b=amount()
+                      if ok and float(b)>float(a):
+                          ok=press('minus')
+                      time.sleep(.65)
+                      c=amount()
+                      print('QA steps',name,a,b,c)
+                      data['checks']['change']=ok and float(b)>float(a) and c==a
+                      after=js(layout,row)
+                      errors=[k for k,v in data['checks'].items() if not v or not after['checks'].get(k,True)]
+                      print('QA result',name,errors or 'PASS')
+                      if not errors:passed.append(name)
+                  except Exception as e:
+                      print('QA error',name,type(e).__name__,str(e)[:145])
+          finally:
+              d.quit()
+          print('QA total',len(passed),'/',len(pages))
+          if not accepted or len(passed)!=len(pages):sys.exit(1)
+          PY
