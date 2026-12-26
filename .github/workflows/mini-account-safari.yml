@@ -627,11 +627,12 @@ jobs:
               const groups=!!document.querySelector('.col-huebert-attributes'),palette=!!document.getElementById('ba-test-cart-attributes-style');
               return {testStyles,cssAddress,cols,groups,palette,preload,type:nav.type,head:head?.defer,marks,addr:!!addr&&!addr.disabled&&!!addr.value,details};
               """)
+              extra['chunks']=len(extra.pop('details'))
               log('PERF assets '+name+' '+str(i),extra)
               check('cart and checkout scoped styles '+name,extra['cssAddress'] and extra['testStyles']==0 and (extra['groups'] or not extra['palette']))
               if name=='cart':check('responsive address layout',extra['cols']==(1 if TARGET=='iphone' else 2))
               p=extra['preload']
-              check('versioned checkout assets start early '+name,p['count']==(7 if name=='cart' else 8) and not p['bad'] and not p['repeat'] and p['loaded']==p['count'] and p['first']<=state['firstPass'])
+              check('no speculative preload '+name,p['count']==0 and not any(m[0]=='badart-assets-ready' for m in extra['marks']))
               if name=='cart':check('confirmed address selector',extra['addr'])
               check('summary prepared before DOM ready '+name,0<state['firstPass'] and state['ahead']>=0)
               check('LIVE version and no blue shipping warning '+name,state['marker'] and not state['blue'])
