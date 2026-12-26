@@ -8,17 +8,17 @@ permissions:
 jobs:
   safari:
     if: github.repository == 'badartshoptest/badart-browser-checks' && github.event.repository.private == false && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && github.ref == 'refs/heads/qa/cart-payments-safari-2026-12-24'
-    name: Safari cart critical path ${{ matrix.mode }} ${{ matrix.target }}
+    name: Native Safari signed navigation ${{ matrix.mode }} ${{ matrix.target }}
     strategy:
       fail-fast: false
-      max-parallel: 2
+      max-parallel: 1
       matrix:
         target: [safari]
         mode: [customer]
     concurrency:
       group: badart-${{ matrix.mode == 'customer' && 'login' || 'guest-vouchers' }}-target-safari-macos-15-intel
       cancel-in-progress: false
-    runs-on: ${{ matrix.target == 'iphone' && 'macos-15' || 'macos-15-intel' }}
+    runs-on: macos-15-intel
     timeout-minutes: 24
     env:
       TARGET: ${{ matrix.target }}
@@ -267,7 +267,7 @@ jobs:
           TAP=BASE+'/frost-nova2-toilettenpapierhalter-ohne-deckel-schwarz-matt-n1909-b'
           COOL=BASE+'/tubes-scaletta-wandstehende-elektrische-plug-play-design-handtuchleiter-mit-7-sprossen-schwarz-matt-scm7-1859005'
           def nav(url):
-              require(url in (CART,TAP,COOL) or url in originals.values(),'navigation scope')
+              require(url==CART,'navigation scope')
               stage('cart navigation' if url==CART else 'QA product')
               old=js('return performance.timeOrigin')
               js('const u=arguments[0];setTimeout(()=>{if(location.href===u)location.reload();else location.assign(u);},80);return true',url)
@@ -281,63 +281,6 @@ jobs:
                   except WebDriverException: pass
                   time.sleep(.25)
               raise TimeoutException('navigation incomplete')
-          def buy(url,sku,n):
-              if urlsplit(d.current_url).path!=urlsplit(url).path:nav(url)
-              stage('detect product '+sku)
-              log('product page',js("""return {skuText:document.body.textContent.includes(arguments[0]),skuVisible:document.body.innerText.includes(arguments[0]),buy:!!document.querySelector('form[action$=\"/checkout/line-item/add\"] button.btn-buy'),title:!!document.querySelector('h1')}""",sku))
-              wait('document.body.textContent.includes('+json.dumps(sku)+')')
-              wait('!!document.querySelector("button.btn-buy,button[title=\'In den Warenkorb\']")')
-              stage('click product '+sku)
-              js("""const b=[...document.querySelectorAll('form[action$=\"/checkout/line-item/add\"] button.btn-buy')].find(x=>x.getClientRects().length&&x.innerText.trim()==='In den Warenkorb');if(!b||b.disabled||!b.form||!b.form.action.startsWith(location.origin+'/checkout/line-item/add'))throw Error('product button');b.scrollIntoView({block:'center'});b.click();""")
-              stage('confirm product '+sku+' added')
-              try:
-                  wait('document.querySelectorAll(".cart-offcanvas .line-item-product").length==='+str(n),18)
-              except TimeoutException:
-                  print('Verify via main cart')
-              nav(CART)
-              wait('document.querySelectorAll("main .line-item-product.is-default").length==='+str(n))
-              check('QA product '+str(n)+' added via native cart UI',True)
-          def visible(selector):
-              return js("""const e=document.querySelector(arguments[0]);if(!e)return false;const r=e.getBoundingClientRect();return r.width>0&&r.height>0&&e.scrollWidth<=e.clientWidth+4""",selector)
-          def choose(kind,label):
-              stage('choose '+kind+' '+label)
-              selector='[data-badart-payment-choice='+kind+'] select[id^=badart-payment-choice-]'
-              wait('!!document.querySelector('+json.dumps(selector)+')&&!document.querySelector('+json.dumps(selector)+').disabled')
-              check(kind+' selection visible before change',visible(selector))
-              old=js('return performance.timeOrigin')
-              js("""const f=document.querySelector(arguments[0]);const o=[...f.options].find(x=>x.textContent.trim()===arguments[1]&&!x.disabled);if(!o||f.disabled)throw Error('unavailable option');f.scrollIntoView({block:'center'});f.value=o.value;f.dispatchEvent(new Event('change',{bubbles:true}));""",selector,label)
-              if kind=='main':
-                  wait("performance.timeOrigin!=="+str(old)+"&&location.pathname===\"/checkout/cart\"",58)
-              else:
-                  wait('!!document.querySelector(".cart-offcanvas.show ' + selector + '")&&!document.querySelector(".cart-offcanvas.show ' + selector + '").disabled&&document.querySelector(".cart-offcanvas.show ' + selector + '").selectedOptions[0].textContent.trim()==='+json.dumps(label),58)
-                  check('mini choice stays on cart, not checkout',urlsplit(d.current_url).path=="/checkout/cart")
-          def mini_open():
-              stage('open mini cart')
-              wait('document.readyState==="complete"',55)
-              js('window.scrollTo(0,0)')
-              time.sleep(2.5)
-              def opened():return js("return !!document.querySelector('.cart-offcanvas.show')")
-              selector='[data-off-canvas-cart] a.header-cart-btn'
-              for i in range(2):
-                  if opened():break
-                  before=js('return performance.timeOrigin')
-                  try:
-                      a=next(e for e in d.find_elements(By.CSS_SELECTOR,selector) if e.is_displayed() and e.is_enabled())
-                      log('HEADER',js("""const a=arguments[0],r=a.getBoundingClientRect();return {w:r.width,h:r.height,t:r.top,topmost:a.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)),attempt:arguments[1]}""",a,i+1))
-                      a.click()
-                  except (WebDriverException,StopIteration) as e:
-                      log('CLICK',type(e).__name__)
-                  try:
-                      wait('!!document.querySelector(".cart-offcanvas.show")',15)
-                      break
-                  except TimeoutException:
-                      log('OPEN',js("""return {reloaded:performance.timeOrigin!==arguments[0],ready:document.readyState,empty:!document.querySelector('.cart-offcanvas'),dialog:!!document.querySelector('dialog[open],.modal.show'),cart:location.pathname==='/checkout/cart'}""",before))
-                      if i==0 and not opened():
-                          wait('document.readyState==="complete"')
-                          js('window.scrollTo(0,0)')
-                          time.sleep(3)
-              check('opened mini cart in Safari',opened())
-              wait('!!document.querySelector(".cart-offcanvas.show .ba-cart-goals")',40)
           PP,BANK='PayPal','Banküberweisung -3%'
           M,O='main','mini'
           def root(k):
@@ -381,52 +324,6 @@ jobs:
                       return False
                   return a if time.monotonic()-since>=.75 else False
               return wait(poll,seconds)
-          def coupon(code,remove=False):
-              stage(('remove ' if remove else 'apply ')+code)
-              require(code in ['XMAS10','XMAS15'],'allowed code')
-              old=js('return performance.timeOrigin')
-              js("""const [code,remove]=arguments;if(location.pathname!='/checkout/cart')throw Error('not cart');
-              if(remove){const row=[...document.querySelectorAll('main .line-item-promotion')].find(e=>e.innerText.includes(code==='XMAS10'?'Missoni':'Scaletta')),b=row?.querySelector('.line-item-remove-button');
-              if(!b?.form?.action.startsWith(location.origin+'/checkout/')||!b.form.action.includes('delete'))throw Error('remove');b.click();return}
-              const f=document.querySelector('main form.cart-add-promotion'),i=f?.querySelector('input[name=code]'),b=f?.querySelector('.checkout-aside-add-promotion-button');
-              if(!b||!i||f.action!==location.origin+'/checkout/promotion/add'||b.disabled)throw Error('coupon');
-              i.scrollIntoView({block:'center'});i.value=code;i.dispatchEvent(new Event('input',{bubbles:true}));i.dispatchEvent(new Event('change',{bubbles:true}));b.click()""",code,remove)
-              wait("performance.timeOrigin!=="+str(old)+"&&location.pathname==='/checkout/cart'&&document.readyState!=='loading'",55)
-          def qty(k,n):
-              stage('TUBES quantity '+k+' '+str(n))
-              require(k==M and n in (1,3,4) and at('/checkout/cart'))
-              settled(M)
-              def updated(a):return [n,n*149226] in a['items']
-              def control():
-                  return js(r"""const rows=[...document.querySelectorAll('main .line-item-product.is-default')].filter(e=>/Scaletta/i.test(e.innerText));
-                  const i=rows.length===1&&rows[0].querySelector('input[name=quantity]');
-                  if(!i||!i.form||i.form.method!=='post'||!i.form.action.startsWith(location.origin+'/checkout/line-item/change-quantity/')||i.disabled||!i.getClientRects().length)return null;
-                  return i""")
-              i=wait(control)
-              js("""const i=arguments[0];i.scrollIntoView({block:'center',behavior:'instant'});i.focus();i.value=String(arguments[1]);i.dispatchEvent(new Event('input',{bubbles:true}));i.dispatchEvent(new Event('change',{bubbles:true}));i.blur()""",i,n)
-              try:settled(M,updated,22)
-              except TimeoutException:
-                  nav(CART)
-                  a=settled(M)
-                  if updated(a):return
-                  stage('native quantity stepper after unchanged cart')
-                  for _ in range(3):
-                      i=wait(control)
-                      before=int(i.get_property('defaultValue'))
-                      require(1<=before<=4 and [before,before*149226] in a['items'] and before!=n)
-                      goal=before+(1 if before<n else -1)
-                      button=js("""const i=arguments[0],sel=arguments[1]?'button.btn-plus':'button.btn-minus';const b=i.form.querySelector(sel);return b&&b.type==='button'&&!b.disabled&&b.getClientRects().length?b:null""",i,before<n)
-                      require(button and at('/checkout/cart'))
-                      button.click()
-                      a=settled(M,lambda x:[goal,goal*149226] in x['items'])
-                      if updated(a):return
-                  raise RuntimeError('quantity did not settle')
-          def closemini():
-              stage('close cart')
-              js("""const b=document.querySelector('.cart-offcanvas.show button.offcanvas-close');if(!b)throw Error('close');b.click()""")
-              wait('!document.querySelector(".cart-offcanvas.show")')
-              time.sleep(2)
-              nav(CART)
           def inspect_rows(kind,expected):
               result=js(r"""
               const [kind,expected,scope]=arguments;
@@ -671,34 +568,6 @@ jobs:
               targets.append(['bonus',False,expected['bonus'],0,True] if 'bonus' in expected else ['bonus',True,500000-eligible,eligible/5000,False])
               check(k+' threshold figures and widths',len(a['goals'])==2 and all(x[:3]==y[:3] and abs(min(x[3],99.5)-y[3])<.02 and x[4]==y[4] for x,y in zip(targets,a['goals'])))
               return a
-          def receipt_check(a):
-              try:receipt(a)
-              except Exception as e:
-                  print('CHECKOUT',type(e).__name__,at('/checkout/confirm'))
-                  if at('/checkout/confirm'):
-                      log('flags',js("""return {summary:!!document.querySelector('.tcinn-ac-mobile-summary'),details:!!document.querySelector('details[open].tcinn-ac-mobile-summary'),total:!!document.querySelector('.tcinn-ac-mobile-summary-grandtotal'),aside:!!document.querySelector('.checkout-aside-summary-list'),goals:!!document.querySelector('.ba-cart-goals'),alerts:!!document.querySelector('.alert-danger')}"""))
-                  issues.append('checkout measurement')
-              nav(CART)
-          def change(k,method):
-              require(at('/checkout/cart') and method in [BANK,PP])
-              if settled(k)['pay']!=method:choose(k,method)
-          def erase(item):
-              stage('remove identified test item')
-              require(at('/checkout/cart') and re.fullmatch('[a-f0-9]{32}',item))
-              n=len(rows())
-              prior={x['id'] for x in rows()}
-              require(len(prior)==n and item in prior)
-              js("""const b=[...document.querySelectorAll('main .line-item-product.is-default .line-item-remove-button')].filter(b=>b.form?.action===location.origin+'/checkout/line-item/delete/'+arguments[0]);if(b.length!==1)throw Error('missing item');const button=b[0],action=button.form.action;setTimeout(()=>{if(button.isConnected&&button.form.action===action)button.click()},100);""",item)
-              stage('wait for updated cart after removal')
-              wait('location.pathname==="/checkout/cart"&&document.readyState!=="loading"&&!!document.querySelector("main")&&document.querySelectorAll("main .line-item-product.is-default").length==='+str(n-1),55)
-              require({x['id'] for x in rows()}==prior-{item})
-              if n>1:wait(lambda:readcart(M))
-          def set_codes(wanted):
-              for code,key in [('XMAS10','x10'),('XMAS15','x15')]:
-                  if (key in dict(settled(M)['discounts']))!=(key in wanted):
-                      coupon(code,key not in wanted)
-                      settled(M,lambda a:(key in dict(a['discounts']))==(key in wanted))
-
           def nav_metrics(name,i):
               wait('document.readyState==="complete" && performance.getEntriesByType("navigation").length===1 && performance.getEntriesByType("navigation")[0].loadEventEnd>0',35)
               timing=js(r"""
@@ -736,14 +605,31 @@ jobs:
               }
               return last;""")
               log('PERF groups '+name,timings)
+              extra=js(r"""
+              const nav=performance.getEntriesByType('navigation')[0];
+              const resources=performance.getEntriesByType('resource').filter(e=>e.startTime<nav.loadEventEnd);
+              const names=new Set(Array.from(document.scripts,s=>s.src));
+              const details=[];
+              for(const e of resources){
+               const u=new URL(e.name,location.href);
+               if(u.origin!==location.origin||!/^\/theme\/[a-f0-9]{32}\/js\/[a-z0-9_.-]+\/[a-z0-9_.-]+\.js$/i.test(u.pathname)||names.has(e.name))continue;
+               details.push([u.pathname.split('/js/')[1],Math.round(e.startTime),Math.round(e.duration),Math.round(e.responseEnd),e.initiatorType,e.transferSize>0]);
+              }
+              const marks=performance.getEntriesByType('mark').filter(e=>/^badart-(?:summary-first-pass|address-start|address-end|assets-ready)$/.test(e.name)).map(e=>[e.name,Math.round(e.startTime)]);
+              const addr=document.querySelector('main select[id^=badart-shipping-address-]');
+              const head=[...document.scripts].find(s=>s.src.includes('/js/storefront/storefront.js'));
+              return {type:nav.type,head:head?.defer,marks,addr:!!addr&&!addr.disabled&&!!addr.value,details};
+              """)
+              log('PERF assets '+name+' '+str(i),extra)
+              if name=='cart':check('confirmed address selector',extra['addr'])
               check('summary prepared before DOM ready '+name,0<state['firstPass'] and state['ahead']>=0)
               check('LIVE version and no blue shipping warning '+name,state['marker'] and not state['blue'])
               check('viewport and no errors '+name,state['excess']<=2 and not state['errors'] and not state['terms'] and state['total'])
           def perf_checks():
-              for i in range(1,6):
+              for i in range(1,6 if TARGET=="safari" else 4):
                   stage('cart layout and timing '+str(i))
-                  nav(CART)
-                  a=verify(M,PP if guest else BANK,2 if guest else 5,['x10','x15'])
+                  require(at('/checkout/cart'))
+                  a=verify(M,BANK,5,['x10','x15'])
                   screen('cart',i)
                   stage('checkout layout and timing '+str(i))
                   receipt(a)
@@ -752,24 +638,6 @@ jobs:
                   b=settled(M)
                   agree(a,b)
                   require(not guest or b['total']==140202)
-          def restore():
-              require(guest and saved is None)
-              stage('restore isolated guest cart')
-              nav(CART)
-              wait('document.readyState==="complete" && document.fonts.status==="loaded"')
-              if not rows():return snapshot() is None
-              settled(M)
-              require(all(x['amt'] in (12900,149226) and x['n']==1 for x in rows()))
-              require(1<=len(rows())<=2 and len({x['id'] for x in rows()})==len(rows()))
-              set_codes([])
-              if original:change(M,original)
-              settled(M,lambda a:(not original or a['pay']==original) and not a['discounts'])
-              report('RESTORED guest payment and no discounts')
-              for x in rows():
-                  require(x['amt'] in (12900,149226) and x['n']==1)
-                  erase(x['id'])
-              nav(CART)
-              return snapshot() is None
           def test():
               global saved
               nav(CART)
@@ -782,20 +650,6 @@ jobs:
                   wait(lambda:len(rows())==5)
                   require(snapshot()==saved)
                   report('UNCHANGED read-only customer basket verified by item IDs, quantities, discounts, payment and totals')
-          def guest_test():
-              global changed,original
-              nav(CART)
-              require(snapshot() is None)
-              changed=True
-              buy(TAP,'1271852',1)
-              original=settled(M)['pay']
-              require(original in (PP,BANK))
-              change(M,PP)
-              set_codes(['x10'])
-              buy(COOL,'1946582',2)
-              set_codes(['x10','x15'])
-              require(settled(M)['total']==140202)
-              perf_checks()
           original=None
           guest=os.environ['QA_MODE']=='guest'
           try:
@@ -852,7 +706,7 @@ jobs:
               require(js("return /iPhone/.test(navigator.userAgent)&&innerWidth<510" if TARGET=='iphone' else "return /Macintosh/.test(navigator.userAgent)&&innerWidth>=900"))
               log('Viewport',js('return [innerWidth,innerHeight]'))
               consent()
-              if guest:guest_test()
+              if guest:raise RuntimeError('signed QA only')
               else:
                   sign_in()
                   email=password=None
@@ -862,13 +716,6 @@ jobs:
               report('INCOMPLETE',step,type(exc).__name__,*[f.lineno for f in traceback.extract_tb(exc.__traceback__) if f.filename=='<stdin>'])
               issues.append('incomplete')
           finally:
-              if changed:
-                  try:
-                      require(restore())
-                      report('RESTORED verified empty guest cart' if guest else 'RESTORED verified initial account cart')
-                  except Exception as exc:
-                      report('RESTORE CHECK REQUIRED',step,type(exc).__name__)
-                      issues.append('restore')
               if d:
                   try:d.quit()
                   except Exception:pass
