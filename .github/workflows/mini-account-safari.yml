@@ -329,7 +329,8 @@ jobs:
                       const t=[n.textContent,n.title,n.getAttribute('data-bs-original-title'),n.getAttribute('data-bs-title'),n.getAttribute('aria-label')].join(' ').replace(/\s+/g,' ').trim();
                       const k=/Versandart.*Standardversand.*geändert/.test(t)?'standard':/Versandart.*automatisch/.test(t)?'auto':/versand|lieferland/i.test(t)?'shipping':t?'other':'empty';
                       const p=n.closest('.cart-offcanvas')?'mini':n.closest('main')?'main':'outside',cls=Array.from(n.classList).filter(x=>/^(?:alert|icon|sfw-|shipping-)[a-z-]*$/i.test(x)).join('.');
-                      const v=p+' '+k+' '+cls;
+                      const tag=n.tagName+'-'+Array.from(n.classList).filter(x=>/^[a-z-]{2,45}$/i.test(x)).slice(0,3).join('.');
+                      const v=p+' '+k+' '+tag+' '+(n.closest('.offcanvas-shipping-info')?'row':'')+' '+(n.matches('.alert')?'alert':'')+' '+(n.textContent.trim()?'text':'empty');
                       seen.add(v);
                       if(!paint)continue;
                       const r=n.getBoundingClientRect(),style=getComputedStyle(n);
@@ -344,12 +345,36 @@ jobs:
               """)
           def audit(k,c):
               a=settled(k,lambda x:land(k)==c)
+              check('deployed filter '+k+' '+c,js("return [...document.scripts].some(s=>s.textContent.includes('cart standard delivery notice'))"))
               trace=js("return window.noticeStop?.()||null")
               info=js("""const r=document.querySelector(arguments[0]),s=r.querySelector('select[name=shippingMethodId]'),n=r.querySelector('.offcanvas-shipping-info .shipping-label small');
               return [s?.options.length||0,s?.selectedOptions[0]?.textContent.trim()==='Standardversand '+arguments[1],n?.textContent.trim()==='(Standardversand '+arguments[1]+')',!!r.querySelector('.badart-single-shipping-paid'),!!r.querySelector('.badart-mini-grandtotal'),!!r.querySelector('select[name=countryId]')];""",root(k),c)
               log('NOTICE '+k+' '+c,[a['ship'],info,trace])
               check('priced, unchanged guest basket '+k+' '+c,a['total']==goods(a)+a['ship'] and len(a['items'])==1 and a['pay']==original and not a['discounts'])
-              check('no visible replacement '+k+' '+c,trace and trace['frames'] and not any(re.search(' (standard|auto|shipping) ',v) for v in trace['shown']))
+              check('no visible replacement '+k+' '+c,trace and trace['frames'] and not any(re.search(' (standard|auto) | shipping .* alert ',v) for v in trace['shown']))
+          def fixture(k,c):
+              stage('isolated notice controls '+k)
+              require(land(k)==c)
+              outcome=d.execute_async_script(r"""
+              const root=document.querySelector(arguments[0]),country=arguments[1],done=arguments[2];
+              const box=document.createElement('div'),icon='Die Versandart wurde automatisch geändert!';
+              const msg='Die Versandart "Standardversand Deutschland" ist für Ihren aktuellen Warenkorb nicht verfügbar, die Versandart wurde auf "Standardversand '+country+'" geändert.';
+              const add=(text,cl='info')=>{const el=document.createElement('div');el.className='alert alert-'+cl;
+              el.innerHTML='<span class="icon"><svg><title>Info</title></svg></span><div class="alert-content"></div>';
+              el.lastChild.textContent=text;box.append(el);return el};
+              const pos=[add(msg),add('Die Versandart wurde automatisch abgeändert.'),document.createElement('span')];
+              pos[2].title=icon;pos[2].className='icon';box.append(pos[2]);
+              const neg=[add('Keine Versandart verfügbar.'),add('Bitte ändern!','warning'),add('Versand nicht möglich.','danger'),add(msg.replace('Standardversand','Expressversand')),add(msg.replace(country,'Italien')),add('Ein anderer Hinweis')];
+              root.prepend(box);
+              const visible=n=>n.isConnected&&n.getClientRects().length&&getComputedStyle(n).visibility==='visible';
+              requestAnimationFrame(()=>{
+                 const before=pos.every(n=>!visible(n)),safe=neg.slice(0,4).concat(neg[5]).every(visible);
+                 setTimeout(()=>{const result=[before,safe,pos.every(n=>!n.isConnected),neg.every(visible),neg.every(n=>n.scrollWidth<=n.clientWidth+2)];
+                 box.remove();done(result)},3350);
+              });""",root(k),c)
+              log('QA synthetic '+k,outcome)
+              for i,name in enumerate(['suppressed before paint','warnings visible','redundant nodes removed','mismatch restored','controls fit']):
+                  check(k+' '+name,outcome[i])
           def guest_test():
               global changed,start_land,original
               require(guest and TARGET=='safari')
@@ -365,6 +390,7 @@ jobs:
                   select_land(c)
                   observe()
                   audit(M,c)
+                  if c=="Belgien":fixture(M,c)
               require(drawer_probe(0) and land(O)=='Niederlande')
               for c in ['Belgien','Deutschland','Österreich','Frankreich','Niederlande','Deutschland']:
                   stage('mini to '+c)
@@ -374,6 +400,7 @@ jobs:
                   window.oldCountryNode=s;s.scrollIntoView({block:'center'});s.value=o.value;s.dispatchEvent(new Event('change',{bubbles:true}))""",c)
                   wait('!window.oldCountryNode?.isConnected',15)
                   audit(O,c)
+                  if c=="Belgien":fixture(O,c)
               closemini()
               settled(M)
               check('country persisted after close',land()==start_land)
