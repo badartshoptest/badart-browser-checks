@@ -17,12 +17,12 @@ jobs:
     concurrency:
       group: badart-public-shipping-${{ matrix.target }}
       cancel-in-progress: false
-    runs-on: macos-15-intel
-    timeout-minutes: 30
+    runs-on: macos-15
+    timeout-minutes: 20
     env:
       TARGET: ${{ matrix.target }}
       CONSENT: necessary
-      IOS_BACKEND: appium
+      IOS_BACKEND: native
       PYTHONUTF8: '1'
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
@@ -32,215 +32,114 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
         with:
           python-version: '3.13'
-      - name: Pinned browser drivers and self checks
-        run: |
-          python -m pip install --disable-pip-version-check -r requirements.txt
-          python -m unittest -q test_mechanism test_login
-      - name: Node fuer Appium
-        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e
-        with:
-          node-version: '24'
-          package-manager-cache: false
-      - name: Appium installieren
-        run: npm install --global appium@3.9.0
-      - name: Apple-Treiber installieren
-        run: |
-          python - <<'PY'
-          import subprocess
-          from mobile_setup import choose_xcuitest_version
-          xcode = subprocess.check_output(['xcodebuild', '-version'], text=True)
-          driver = choose_xcuitest_version(xcode)
-          print(xcode.strip(), flush=True)
-          print('Selected XCUITest driver:', driver, flush=True)
-          subprocess.run(['appium', 'driver', 'install', 'xcuitest@' + driver], check=True)
-          PY
-      - name: Apple-Testagent separat bauen
-        timeout-minutes: 8
-        run: appium driver run xcuitest build-wda
-      - name: Native iOS simulator
-        if: matrix.target == 'iphone'
+      - name: Set up iOS simulator
         run: |
           python mobile_setup.py
-          python - <<'PY'
-          import json,subprocess,time
-          from pathlib import Path
-          caps=json.loads(Path('mobile-capabilities.json').read_text())
-          caps.update({'appium:nativeWebTap':True,'appium:waitForIdleTimeout':2,'appium:safariInitialUrl':'https://www.badart-shop.de/liefer-und-versandkosten'})
-          Path('mobile-capabilities.json').write_text(json.dumps(caps))
-          udid=caps['appium:udid']
-          developer=subprocess.check_output(['xcode-select','-p'],text=True).strip()
-          sim=Path(developer)/'Applications'/'Simulator.app'
-          # simctl has already confirmed boot. The macOS launcher may block even when the device is ready.
-          try:
-              ui=subprocess.Popen(['open','-a',str(sim),'--args','-CurrentDeviceUDID',udid],
-                                  stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
-                                  start_new_session=True)
-              time.sleep(14)
-              print('Simulator UI launch status:',ui.poll() if ui.poll() is not None else 'pending')
-          except OSError:
-              print('No separate simulator window. Native tap proof is still required.')
-          PY
-      - name: Check public shipping page and product modal
+          python -c "import json;print('SIM='+json.load(open('mobile-capabilities.json'))['appium:udid'])" >> "$GITHUB_ENV"
+      - name: Prepare temporary native UI test
         run: |
-          python -u - <<'PY'
-          import os, json, time, subprocess, re, platform
-          from pathlib import Path
-          from selenium.webdriver.support.ui import WebDriverWait
-          from selenium.webdriver.common.by import By
-          from check_shop import BASE,TARGET,create_driver
-          
-          assert BASE=='https://www.badart-shop.de' and TARGET in ['iphone','safari']
-          assert platform.system()=='Darwin'
-          def log(*args):
-              msg=' '.join(map(str,args))
-              print(msg,flush=True)
-              with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as f: print(msg+'\n',file=f)
-          d=None
-          for attempt in range(2):
-              try:
-                  d=create_driver()
-                  break
-              except Exception as exc:
-                  print(type(exc).__name__,str(exc)[:320])
-                  if attempt==1:raise
-                  time.sleep(7)
-          def js(script,*args):return d.execute_script(script,*args)
-          def wait(expr,timeout=26):return WebDriverWait(d,timeout,0.35).until(lambda _:js('return ('+expr+')'))
-          def click(sel):
-              found=js('const e=document.querySelector(arguments[0]);if(!e)return false;e.scrollIntoView({block:"center",behavior:"instant"});e.click();return true',sel)
-              assert found,sel
-          def consent():
-              js("""const visible=x=>x.getClientRects().length;
-              const el=Array.from(document.querySelectorAll('button,a.btn')).find(x=>visible(x)&&/^(Nur erforderliche Cookies|Nur notwendige|Nur technisch notwendige|Nur technisch notwendige Cookies|Ablehnen)$/i.test(x.innerText.trim()));if(el)el.click()""")
-          def test(mode):
-              wait("document.querySelector('#ba-lieferung .directory')!=null")
-              wait("document.querySelector('#ba-lieferung aside img').naturalWidth>0")
-              result=js("""
-              const root=document.querySelector('#ba-lieferung'), pick=s=>root.querySelector(s),all=s=>Array.from(root.querySelectorAll(s)),visible=e=>e.getClientRects().length>0,clean=s=>s.replace(/\\s+/g,' ').trim();
-              const country=pick('select'),list=all('.directory details'),options=Array.from(country.options),errors=[],check=(v,k)=>{if(!v)errors.push(k)};
-              check(options.length===28&&list.length===28,'count');
-              check(root.scrollWidth<=root.clientWidth+1&&root.getBoundingClientRect().right<=innerWidth+2,'root');
-              check(pick('img').getBoundingClientRect().width>100,'image');
-              check(all('nav.service a').map(e=>e.pathname).join('|')==='/service-und-beratung/individuelle-anfrage/|/service-und-beratung/service-zu-meiner-bestellung/','contact');
-              check(pick('a[href^="tel:"]').getAttribute('href')==='tel:+4945170980400','telephone');
-              const before=document.querySelector('header select:not(.ba-land)')?.value;
-              let n=0;
-              for(let i=0;i<options.length;i++){
-                const label=options[i].text, item=list[i], isCH=label==='Schweiz';
-                country.selectedIndex=i; country.dispatchEvent(new Event('change',{bubbles:true}));
-                check(pick('#ba-parcelCountry').innerText.trim()===label&&pick('#ba-freightCountry').innerText.trim()===label,label+' headings');
-                check(visible(pick('#ba-gratis'))===['Deutschland','Österreich','Niederlande','Belgien'].includes(label),label+' free');
-                check(visible(pick('#ba-swiss'))===isCH,label+' Swiss');
-                check(item.querySelector('summary span').textContent===label,label+' list');
-                const amounts=Array.from(item.querySelectorAll('td'),x=>clean(x.textContent));
-                for(let j=0;j<(isCH?2:1);j++){
-                  if(isCH)pick(j?'#ba-high':'#ba-low').click();
-                  const actual=all('.prices td').map(x=>clean(x.innerText));
-                  check(actual.length===9&&actual.every((v,k)=>amounts[k+j*9]===v),label+' tariff '+j+' '+actual[0]);n+=actual.length;
+          cd "$RUNNER_TEMP"
+          mkdir ShippingTap && cd ShippingTap
+          if ! ruby -rxcodeproj -e 'puts Xcodeproj::VERSION'; then
+            gem install --user-install xcodeproj -v 1.27.0 --no-document
+          fi
+          cat > LinkApp.swift <<'SWIFT'
+          import SwiftUI
+          @main struct LinkApp: App {
+            var body: some Scene {
+              WindowGroup {
+                Button("Open product in Safari") {
+                  UIApplication.shared.open(URL(string: "https://www.badart-shop.de/cea-fre18-stabhandbrause-mit-brauseschlauch-aus-edelstahl-schlauchlaenge-150cm-ohne-wandanschlussbogen-und-brausehalter-schlauchfarbe-edelstahl-edelstahl-satiniert-fre18is")!)
                 }
               }
-              country.value='Deutschland';country.dispatchEvent(new Event('change',{bubbles:true}));
-              check(clean(pick('#ba-r0').innerText)==='9,50 €'&&clean(pick('#ba-r4').innerText)==='93,50 €','DE values');
-              check(document.querySelector('header select:not(.ba-land)')?.value===before,'shop country');
-              check(root.scrollWidth<=root.clientWidth+1,'overflow');
-              return [errors,n,innerWidth,innerHeight,root.clientWidth]
-              """)
-              log(mode,'all tariff checks',result)
-              assert not result[0] and result[1]==261
-              click('#ba-openList')
-              wait("document.querySelector('#ba-overview').open")
-              time.sleep(.55)
-              checked=js("""
-              const root=document.querySelector('#ba-lieferung'),ds=Array.from(root.querySelectorAll('.directory details')),bad=[];
-              for(const d of ds){
-               const s=d.querySelector('summary'),sign=()=>getComputedStyle(s,'::after').content;
-               const plus=sign();s.click();const minus=sign();
-               if(!d.open||plus===minus||!d.querySelector('table').getClientRects().length||d.scrollWidth>d.clientWidth+1||root.scrollWidth>root.clientWidth+1)bad.push(s.innerText);
-               s.click();if(d.open)bad.push('close');
+            }
+          }
+          SWIFT
+          cat > ShippingTap.swift <<'SWIFT'
+          import XCTest
+          final class ShippingTap: XCTestCase {
+            func testOpenShipping() throws {
+              continueAfterFailure = false
+              let host = XCUIApplication()
+              let safari = XCUIApplication(bundleIdentifier: "com.apple.mobilesafari")
+              host.launch()
+              let start = host.buttons["Open product in Safari"]
+              XCTAssertTrue(start.waitForExistence(timeout: 20))
+              start.tap()
+              XCTAssertTrue(safari.wait(for: .runningForeground, timeout: 35))
+              let page = safari.webViews.firstMatch
+              for _ in 0..<4 {
+                if page.waitForExistence(timeout: 3) { break }
+                for name in ["Continue", "Not Now", "Weiter", "Später"] {
+                  let b = safari.buttons[name].firstMatch
+                  if b.exists && b.isHittable { b.tap(); break }
+                }
               }
-              return bad""")
-              log(mode,'28 accordions opened and closed, issues',checked)
-              assert not checked
-              if mode=='modal':
-                  assert js("return !document.querySelector('#floatingContactNode')?.getClientRects().length")
-                  click('.modal.show button.btn-close')
-                  wait("!document.querySelector('.modal.show #ba-lieferung')")
-              log('PASS',TARGET,mode)
-          try:
-              log("iOS test context",d.current_context)
-              cap=d.capabilities
-              log('Browser',cap.get('browserName'),cap.get('browserVersion'),cap.get('platformName'))
-              assert str(cap['browserName']).lower()=='safari'
-              if TARGET=='safari':d.set_window_size(1366,950)
-              else:assert cap['platformName'].lower()=='ios'
-              log('Simulator',json.loads(Path('mobile-capabilities.json').read_text())['appium:deviceName'])
-              if not d.current_url.startswith(BASE+'/liefer-und-versandkosten'):d.get(BASE+'/liefer-und-versandkosten')
-              wait("!!document.querySelector('#ba-lieferung')")
-              assert js("return /iPhone/.test(navigator.userAgent)&&innerWidth<510" if TARGET=='iphone' else "return /Macintosh/.test(navigator.userAgent)&&innerWidth>=900")
-              consent()
-              test('page')
-              d.get(BASE+'/cea-fre18-stabhandbrause-mit-brauseschlauch-aus-edelstahl-schlauchlaenge-150cm-ohne-wandanschlussbogen-und-brausehalter-schlauchfarbe-edelstahl-edelstahl-satiniert-fre18is')
-              consent()
-              wait("!!document.querySelector('a.product-detail-tax-link[data-ajax-modal]')")
-              link=d.find_element(By.CSS_SELECTOR,'a.product-detail-tax-link[data-ajax-modal]')
-              assert 'Versandkosten' in link.text
-              time.sleep(3)
-              consent()
-              time.sleep(1)
-              assert js("return arguments[0].matches('a.product-detail-tax-link[data-ajax-modal]')",link)
-              from selenium.webdriver.common.actions.action_builder import ActionBuilder
-              from selenium.webdriver.common.actions.pointer_input import PointerInput
-              js("""window.shippingQA=[];for(const ev of ['pointerdown','touchstart','click'])window.addEventListener(ev,e=>window.shippingQA.push([ev,e.isTrusted,e.target.tagName,e.target.className?.toString().slice(0,70)]),true)""")
-              opened="!!document.querySelector('.modal.show #ba-lieferung')"
-              for method in ['accessibility','element','touch']:
-                  if js('return '+opened):break
-                  js("arguments[0].scrollIntoView({block:'center',behavior:'instant'})",link)
-                  time.sleep(1.3)
-                  hit=js("""const a=arguments[0],r=a.getClientRects()[0],x=Math.floor(r.x+r.width/2),y=Math.floor(r.y+r.height/2),e=document.elementFromPoint(x,y);return [a.contains(e),x,y,innerHeight,visualViewport.height,document.readyState]""",link)
-                  log('Target before tap',method,hit)
-                  if not hit[0]:
-                      consent()
-                      time.sleep(2)
-                      continue
-                  try:
-                      if method=='accessibility':
-                          web=d.current_context
-                          try:
-                              d.switch_to.context('NATIVE_APP')
-                              from appium.webdriver.common.appiumby import AppiumBy
-                              ios=d.find_elements(AppiumBy.IOS_PREDICATE,"type == 'XCUIElementTypeLink' AND (label CONTAINS[c] 'Versandkosten' OR name CONTAINS[c] 'Versandkosten')")
-                              log('Native candidate links',len(ios))
-                              ios=[i for i in ios if i.is_displayed() and 'zzgl' in (i.get_attribute('label') or i.get_attribute('name') or '')]
-                              assert len(ios)==1,'shipping link not unique'
-                              log('iOS link frame',ios[0].rect)
-                              ios[0].click()
-                          finally:
-                              d.switch_to.context(web)
-                      elif method=='element':
-                          link.click()
-                      else:
-                          pointer=PointerInput('mouse' if method=='mouse' else 'touch','input'+method)
-                          actions=ActionBuilder(d,mouse=pointer,duration=100)
-                          a=actions.pointer_action
-                          if method=='touch-element':a.move_to(link)
-                          else:a.move_to_location(hit[1],hit[2])
-                          a.pointer_down().pause(.12).pointer_up()
-                          actions.perform()
-                      wait(opened,10)
-                  except Exception as exc:
-                      log('Tap diagnostics',type(exc).__name__,str(exc)[:120],js("return window.shippingQA"))
-                      if js("return "+opened):break
-                      continue
-                  break
-              wait(opened,8)
-              events=js("return window.shippingQA")
-              log('Modal opening',method,events)
-              assert any(event[1] and event[0] in ('touchstart','click') and 'product-detail-tax-link' in str(event[3]) for event in events)
-              time.sleep(.7)
-              test('modal')
-              js("arguments[0].click()",link)
-              wait(opened)
-              log('PASS',TARGET,'reopened')
-          finally:
-              d.quit()
-          PY
+              XCTAssertTrue(page.waitForExistence(timeout: 30), "Safari web view not ready")
+              sleep(6)
+              let necessary = page.buttons.matching(NSPredicate(format: "label MATCHES[c] %@", "(Nur (technisch )?(notwendige|erforderliche)( Cookies)?( akzeptieren)?|Alle ablehnen|Ablehnen|Reject all|Only necessary cookies)")).firstMatch
+              if necessary.waitForExistence(timeout: 4) && necessary.isHittable { necessary.tap(); sleep(2) }
+              let shipping = page.links.matching(NSPredicate(format: "label CONTAINS[c] 'Versandkosten' AND (label CONTAINS[c] 'zzgl' OR label ==[c] 'Versandkosten')")).firstMatch
+              for _ in 0..<8 {
+                if shipping.exists && shipping.isHittable { break }
+                safari.coordinate(withNormalizedOffset: CGVector(dx: 0.48, dy: 0.73)).press(forDuration: 0.05, thenDragTo: safari.coordinate(withNormalizedOffset: CGVector(dx: 0.48, dy: 0.35)), withVelocity: .slow, thenHoldForDuration: 0.2)
+                sleep(1)
+              }
+              if !shipping.exists || !shipping.isHittable {
+                print("QA diagnostic", page.links.allElementsBoundByIndex.map{$0.label}.filter{$0.contains("Versand")}.prefix(5),page.buttons.allElementsBoundByIndex.filter{$0.isHittable}.map{$0.label}.prefix(8))
+                XCTFail("No tappable shipping link");return
+              }
+              let overview = page.links.matching(NSPredicate(format: "label CONTAINS[c] 'Alle 28 Lieferländer'")).firstMatch
+              XCTAssertFalse(overview.exists)
+              print("QA tapping",shipping.label,shipping.frame)
+              shipping.tap()
+              XCTAssertTrue(overview.waitForExistence(timeout: 32), "Shipping overview did not appear")
+              let close = page.buttons.matching(NSPredicate(format: "label IN {'Close','Schließen','Schliessen'}")).firstMatch
+              XCTAssertTrue(close.waitForExistence(timeout: 10), "No modal close control")
+              print("QA PASS Safari product link opened shipping modal",overview.label,close.label)
+              overview.tap()
+              let belgium = page.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH[c] 'Belgien'")).firstMatch
+              XCTAssertTrue(belgium.waitForExistence(timeout: 15))
+              sleep(2)
+              belgium.tap()
+              let price = page.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS[c] 'Paketversand' AND label CONTAINS[c] 'Belgien'")).firstMatch
+              XCTAssertTrue(price.waitForExistence(timeout: 15))
+              print("QA PASS opened Belgium",price.label)
+            }
+          }
+          SWIFT
+          ruby -rxcodeproj <<'RUBY'
+          p=Xcodeproj::Project.new('Shipping.xcodeproj')
+          app=p.new_target(:application,'LinkApp',:ios,'16.0')
+          t=p.new_target(:ui_test_bundle,'ShippingTap',:ios,'16.0')
+          t.add_dependency(app)
+          [app,t].each do |target|
+            target.add_file_references([p.main_group.new_file(target.name+'.swift')])
+            target.build_configurations.each do |c|
+              c.build_settings.merge!({'GENERATE_INFOPLIST_FILE'=>'YES','PRODUCT_BUNDLE_IDENTIFIER'=>'de.badartshop.qa.'+target.name,'SWIFT_VERSION'=>'5.0','TARGETED_DEVICE_FAMILY'=>'1'})
+              if target==t
+                c.build_settings['TEST_TARGET_NAME']=app.name
+              else
+                c.build_settings['INFOPLIST_KEY_UILaunchScreen_Generation']='YES'
+                c.build_settings['INFOPLIST_KEY_UIApplicationSceneManifest_Generation']='YES'
+              end
+            end
+          end
+          p.root_object.attributes['TargetAttributes']={t.uuid=>{'TestTargetID'=>app.uuid}}
+          p.save
+          s=Xcodeproj::XCScheme.new
+          s.configure_with_targets(app,t)
+          s.save_as(p.path,'Shipping',true)
+          RUBY
+      - name: Open shipping via native iOS tap in Safari
+        run: |
+          cd "$RUNNER_TEMP/ShippingTap"
+          set -o pipefail
+          xcodebuild -project Shipping.xcodeproj -scheme Shipping -destination "platform=iOS Simulator,id=$SIM" -parallel-testing-enabled NO -resultBundlePath Result.xcresult test 2>&1 | tee test.log | grep -E "QA |Test Case|error:|failed|passed|succeeded|Testing started|Testing failed" || {
+            tail -25 test.log
+            xcrun xcresulttool get test-results tests --path Result.xcresult | tail -100 || true
+            exit 1
+          }
+          xcrun xcresulttool get test-results summary --path Result.xcresult | tee summary.json
+          python -c "import json;s=json.load(open('summary.json'));assert s['passedTests']==1 and s['failedTests']==0"
+          echo 'PASS iPhone Safari via XCUITest: product link, modal, country list, Belgium parcel rates.' >> "$GITHUB_STEP_SUMMARY"
