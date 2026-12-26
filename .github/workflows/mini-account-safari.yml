@@ -650,14 +650,14 @@ jobs:
                 ar[0]++;ar[1]=Math.min(ar[1],Math.round(e.startTime));ar[2]=Math.max(ar[2],Math.round(e.responseEnd));ar[3]=Math.max(ar[3],Math.round(e.duration));ar[4]+=Math.round((e.transferSize||0)/1024);
               }
               const trust=Array.from(document.scripts).filter(n=>n.src&&new URL(n.src).hostname==='widgets.trustedshops.com');
-              const counters={nativeReady:!!performance.getEntriesByName('ba-cart-font-native-ready').length,nativeTime:Math.round(performance.getEntriesByName('ba-cart-font-native-ready')[0]?.startTime||0),active:document.documentElement.classList.contains('wf-active'),face:!!performance.getEntriesByName('ba-local-cart-face').length,loader:!!performance.getEntriesByName('ba-local-cart-loader').length,inter:getComputedStyle(document.body).fontFamily.toLowerCase().includes("inter"),externalFont:!!document.querySelector('link[href*="fonts.googleapis.com"]'),fontReady:document.fonts.check('400 16px Inter'),trust:trust.length,widget:!!document.querySelector('[data-testid="trustbadge"],#trustbadge-container-98e3dadd90eb493088abdc5597a70810,trustbadge-container,etrusted-widget,[id^="trustbadge-container"]'),headFont:Array.from(document.scripts).some(n=>n.textContent.includes('BADART 20261226 mobile Inter Latin')),webfont:!!document.querySelector('script[src*="webfont.js"]'),nodes:document.getElementsByTagName('*').length,styles:document.styleSheets.length,loaded:[...document.scripts].filter(n=>n.src).length};
+              const counters={footer:!!document.getElementById('ba-cart-mobile-footer-paint'),face:!!performance.getEntriesByName('ba-local-cart-face').length,loader:!!performance.getEntriesByName('ba-local-cart-loader').length,inter:getComputedStyle(document.body).fontFamily.toLowerCase().includes("inter"),externalFont:!!document.querySelector('link[href*="fonts.googleapis.com"]'),fontReady:document.fonts.check('400 16px Inter'),trust:trust.length,widget:!!document.querySelector('[data-testid="trustbadge"],#trustbadge-container-98e3dadd90eb493088abdc5597a70810,trustbadge-container,etrusted-widget,[id^="trustbadge-container"]'),headFont:Array.from(document.scripts).some(n=>n.textContent.includes('BADART 20261226 mobile Inter Latin')),webfont:!!document.querySelector('script[src*="webfont.js"]'),nodes:document.getElementsByTagName('*').length,styles:document.styleSheets.length,loaded:[...document.scripts].filter(n=>n.src).length};
               return {tally,counters,testStyles,cssAddress,cols,groups,palette,preload,type:nav.type,head:head?.defer,marks,addr:!!addr&&!addr.disabled&&!!addr.value,details};
               """)
               extra['chunks']=len(extra.pop('details'))
               log('PERF assets '+name+' '+str(i),extra)
               c=extra['counters']
               check('local variable font without Google request '+name,c['face'] and c['loader'] and not c['externalFont'] and c['inter'] and c['fontReady'] and not extra['tally'].get('webfont'))
-              check('native mobile font activation '+name,c['nativeReady'] and c['active'])
+              check('cart only footer optimization',c['footer']==(name=='cart'))
               check('Trusted Shops scripts available '+name,c['trust']>=2)
               check('cart and checkout scoped styles '+name,extra['cssAddress'] and extra['testStyles']==0 and (extra['groups'] or not extra['palette']))
               if name=='cart':check('responsive address layout',extra['cols']==(1 if TARGET=='iphone' else 2))
@@ -673,6 +673,19 @@ jobs:
                   require(at('/checkout/cart'))
                   a=verify(M,BANK,5,['x10','x15'])
                   screen('cart',i)
+                  if i==1:
+                      stage('visible mobile footer after scroll')
+                      footer=js("""const f=document.querySelector('footer.footer-main');if(!f)return null;const pick=[...f.querySelectorAll('a[href]')].find(x=>x.getClientRects().length&&x.textContent.trim().length);
+                      const css=getComputedStyle(f).contentVisibility;
+                      (pick||f).scrollIntoView({block:'center',behavior:'instant'});return {css,styled:!!document.getElementById('ba-cart-mobile-footer-paint')};""")
+                      time.sleep(0.65)
+                      fit=js("""const f=document.querySelector('footer.footer-main'),r=f.getBoundingClientRect();
+                      const v=[...f.querySelectorAll('a[href]')].filter(a=>{const b=a.getBoundingClientRect();return b.width>0&&b.height>0&&b.bottom>0&&b.top<innerHeight&&getComputedStyle(a).visibility==='visible'});
+                      const out={height:Math.round(r.height),links:v.length,excess:Math.max(0,document.documentElement.scrollWidth-innerWidth)};
+                      window.scrollTo({top:0,behavior:'instant'});return out""")
+                      log('PERF footer',dict(**footer,**fit))
+                      check('mobile footer reachable after scroll',footer['css']=='auto' and footer['styled'] and fit['height']>0 and fit['links']>0 and fit['excess']<=2)
+                      time.sleep(.4)
                   stage('checkout layout and timing '+str(i))
                   receipt(a)
                   screen('checkout',i)
