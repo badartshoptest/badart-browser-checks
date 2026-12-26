@@ -18,7 +18,7 @@ jobs:
     concurrency:
       group: badart-${{ matrix.mode == 'customer' && 'login' || 'guest-vouchers' }}-target-safari-macos-15-intel
       cancel-in-progress: false
-    runs-on: macos-15-intel
+    runs-on: macos-15
     timeout-minutes: 24
     env:
       TARGET: ${{ matrix.target }}
@@ -703,6 +703,9 @@ jobs:
               stage('dedicated QA customer only')
               if guest:require(not email and not password)
               else:require(email and password and hashlib.sha256(email.strip().lower().encode()).hexdigest()=='8542057f5b924925fb2f95fd7e125c6a02475d18fb533253af24d85fc5e457f2')
+              import platform
+              log('PERF host',{'arm':platform.machine()=='arm64'})
+              require(platform.machine()=='arm64')
               stage('native Safari driver')
               import subprocess
               from selenium import webdriver
