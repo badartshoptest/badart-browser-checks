@@ -13,7 +13,7 @@ jobs:
       fail-fast: false
       max-parallel: 1
       matrix:
-        target: [safari]
+        target: [safari, iphone]
         mode: [customer]
     concurrency:
       group: badart-${{ matrix.mode == 'customer' && 'login' || 'guest-vouchers' }}-target-safari-macos-15-intel
@@ -650,11 +650,14 @@ jobs:
                 ar[0]++;ar[1]=Math.min(ar[1],Math.round(e.startTime));ar[2]=Math.max(ar[2],Math.round(e.responseEnd));ar[3]=Math.max(ar[3],Math.round(e.duration));ar[4]+=Math.round((e.transferSize||0)/1024);
               }
               const trust=Array.from(document.scripts).filter(n=>n.src&&new URL(n.src).hostname==='widgets.trustedshops.com');
-              const counters={trust:trust.length,widget:!!document.querySelector('[data-testid="trustbadge"],#trustbadge-container-98e3dadd90eb493088abdc5597a70810,trustbadge-container,etrusted-widget,[id^="trustbadge-container"]'),headFont:Array.from(document.scripts).some(n=>n.textContent.includes('BADART 20261226 mobile Inter Latin')),webfont:!!document.querySelector('script[src*="webfont.js"]'),nodes:document.getElementsByTagName('*').length,styles:document.styleSheets.length,loaded:[...document.scripts].filter(n=>n.src).length};
+              const counters={face:!!performance.getEntriesByName('ba-local-cart-face').length,loader:!!performance.getEntriesByName('ba-local-cart-loader').length,inter:getComputedStyle(document.body).fontFamily.toLowerCase().includes("inter"),externalFont:!!document.querySelector('link[href*="fonts.googleapis.com"]'),fontReady:document.fonts.check('400 16px Inter'),trust:trust.length,widget:!!document.querySelector('[data-testid="trustbadge"],#trustbadge-container-98e3dadd90eb493088abdc5597a70810,trustbadge-container,etrusted-widget,[id^="trustbadge-container"]'),headFont:Array.from(document.scripts).some(n=>n.textContent.includes('BADART 20261226 mobile Inter Latin')),webfont:!!document.querySelector('script[src*="webfont.js"]'),nodes:document.getElementsByTagName('*').length,styles:document.styleSheets.length,loaded:[...document.scripts].filter(n=>n.src).length};
               return {tally,counters,testStyles,cssAddress,cols,groups,palette,preload,type:nav.type,head:head?.defer,marks,addr:!!addr&&!addr.disabled&&!!addr.value,details};
               """)
               extra['chunks']=len(extra.pop('details'))
               log('PERF assets '+name+' '+str(i),extra)
+              c=extra['counters']
+              check('local variable font without Google request '+name,c['face'] and c['loader'] and not c['externalFont'] and c['inter'] and c['fontReady'] and not extra['tally'].get('webfont'))
+              check('Trusted Shops scripts available '+name,c['trust']>=2)
               check('cart and checkout scoped styles '+name,extra['cssAddress'] and extra['testStyles']==0 and (extra['groups'] or not extra['palette']))
               if name=='cart':check('responsive address layout',extra['cols']==(1 if TARGET=='iphone' else 2))
               p=extra['preload']
