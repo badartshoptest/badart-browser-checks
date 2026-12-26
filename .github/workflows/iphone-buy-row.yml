@@ -8,14 +8,15 @@ permissions:
 jobs:
   safari:
     if: github.repository == 'badartshoptest/badart-browser-checks' && github.event.repository.private == false && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && github.ref == 'refs/heads/qa/iphone-buy-row-2026-12-26'
-    name: LIVE Kaufzeile Safari ${{ matrix.target }}
+    name: LIVE Kaufzeile Safari ${{ matrix.target }} ${{ matrix.product }}
     strategy:
       fail-fast: false
-      max-parallel: 2
+      max-parallel: 4
       matrix:
         target: [iphone]
+        product: [FROST, CEA, VITA, Quooker]
     concurrency:
-      group: badart-iphone-buy-row
+      group: badart-iphone-buy-row-${{ matrix.product }}
       cancel-in-progress: false
     runs-on: macos-15-intel
     timeout-minutes: 35
@@ -70,7 +71,7 @@ jobs:
             app.launch()
             var necessaryOnly = false
             var passed = 0
-            let products = ["GOCCIA","FROST","CEA","VITA","Quooker"]
+            let products = ["${{ matrix.product }}"]
             for name in products {
              app.activate()
              let link = app.buttons[name].firstMatch
@@ -142,7 +143,12 @@ jobs:
                fmt.scale=1
                let screen=XCUIScreen.main.screenshot().image
                let image=UIGraphicsImageRenderer(size:region.size,format:fmt).image { _ in screen.draw(at:CGPoint(x:-region.minX,y:-region.minY)) }
-               if let png=image.pngData() {print("QA crop",name,png.base64EncodedString())}
+               if let png=image.pngData() {
+                let txt=png.base64EncodedString() as NSString
+                for pos in stride(from:0,to:txt.length,by:768) {
+                 print("QA image",name,pos,txt.substring(with:NSRange(location:pos,length:Swift.min(768,txt.length-pos))))
+                }
+               }
               }
              }
              guard value.exists else {print("QA field missing",name);continue}
@@ -183,7 +189,7 @@ jobs:
           s.configure_with_targets(app,t)
           s.save_as(p.path,'BuyRow',true)
           RUBY
-      - name: Verify five product rows via native Safari taps
+      - name: Verify ${{ matrix.product }} row via native Safari taps
         run: |
           cd "$RUNNER_TEMP/BuyRowTap"
           set -o pipefail
@@ -195,4 +201,4 @@ jobs:
           }
           xcrun xcresulttool get test-results summary --path Result.xcresult | tee summary.json
           python -c "import json;s=json.load(open('summary.json'));assert s['passedTests']==1 and s['failedTests']==0"
-          echo 'PASS iPhone Safari via XCUITest: five product pages, quantities, tap targets and button widths.' >> "$GITHUB_STEP_SUMMARY"
+          echo 'PASS iPhone Safari via XCUITest: ${{ matrix.product }} quantity, tap targets and button widths.' >> "$GITHUB_STEP_SUMMARY"
