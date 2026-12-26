@@ -1,0 +1,167 @@
+name: BADART Versandseite und Artikelfenster - Safari
+on:
+  push:
+    branches: ['qa/shipping-countries-safari-2026-12-26']
+    paths: ['.github/workflows/shipping-countries-safari.yml']
+permissions:
+  contents: read
+jobs:
+  safari:
+    if: github.repository == 'badartshoptest/badart-browser-checks' && github.event.repository.private == false && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && github.ref == 'refs/heads/qa/shipping-countries-safari-2026-12-26'
+    name: LIVE Versand Safari ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        target: [safari, iphone]
+    concurrency:
+      group: badart-public-shipping-${{ matrix.target }}
+      cancel-in-progress: false
+    runs-on: macos-15
+    timeout-minutes: 14
+    env:
+      TARGET: ${{ matrix.target }}
+      CONSENT: necessary
+      IOS_BACKEND: native
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: 8323f60e4e1396c0ba3107f42c8fbbbf90dd46d8
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.13'
+      - name: Pinned browser drivers and self checks
+        run: |
+          python -m pip install --disable-pip-version-check -r requirements.txt
+          python -m unittest -q test_mechanism test_login
+          sudo /usr/bin/safaridriver --enable
+      - name: Check public shipping page and product modal
+        run: |
+          python -u - <<'PY'
+          import os, json, time, subprocess, re, platform
+          from pathlib import Path
+          from selenium.webdriver.support.ui import WebDriverWait
+          from selenium.webdriver.common.by import By
+          from check_shop import BASE,TARGET,create_driver
+          
+          assert BASE=='https://www.badart-shop.de' and TARGET in ['iphone','safari']
+          assert platform.system()=='Darwin'
+          def log(*args):
+              msg=' '.join(map(str,args))
+              print(msg,flush=True)
+              with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as f: print(msg+'\n',file=f)
+          if TARGET=='iphone':
+              def sim(*args):
+                  return subprocess.check_output(['xcrun','simctl',*args],text=True,timeout=200)
+              devices=json.loads(sim('list','devices','available','-j'))['devices']
+              choices=[]
+              for runtime,devs in devices.items():
+                  if '.iOS-' not in runtime: continue
+                  version=runtime.split('iOS-')[-1].replace('-','.')
+                  for dev in devs:
+                      if dev['name'].startswith('iPhone') and dev['isAvailable']:
+                          choices.append((tuple(map(int,version.split('.'))),dev['name'] in ['iPhone 17','iPhone 16','iPhone 15'],dev['name'],dev['udid'],version))
+              _,_,name,udid,ios=max(choices)
+              log('Native simulator',name,'iOS',ios)
+              sim('bootstatus',udid,'-b')
+              Path('mobile-capabilities.json').write_text(json.dumps({'appium:deviceName':name,'appium:udid':udid,'appium:platformVersion':ios}))
+              time.sleep(4)
+          d=None
+          for attempt in range(3):
+              try:
+                  d=create_driver()
+                  break
+              except Exception as exc:
+                  print(type(exc).__name__,str(exc)[:320])
+                  if attempt==2:raise
+                  time.sleep(7)
+          def js(script,*args):return d.execute_script(script,*args)
+          def wait(expr,timeout=26):return WebDriverWait(d,timeout,0.35).until(lambda _:js('return ('+expr+')'))
+          def click(sel):
+              found=js('const e=document.querySelector(arguments[0]);if(!e)return false;e.scrollIntoView({block:"center",behavior:"instant"});e.click();return true',sel)
+              assert found,sel
+          def consent():
+              js("""const visible=x=>x.getClientRects().length;
+              const el=Array.from(document.querySelectorAll('button,a.btn')).find(x=>visible(x)&&/^(Nur erforderliche Cookies|Nur notwendige|Nur technisch notwendige|Nur technisch notwendige Cookies|Ablehnen)$/i.test(x.innerText.trim()));if(el)el.click()""")
+          def test(mode):
+              wait("document.querySelector('#ba-lieferung .directory')!=null")
+              wait("document.querySelector('#ba-lieferung aside img').naturalWidth>0")
+              result=js("""
+              const root=document.querySelector('#ba-lieferung'), pick=s=>root.querySelector(s),all=s=>Array.from(root.querySelectorAll(s)),visible=e=>e.getClientRects().length>0,clean=s=>s.replace(/\\s+/g,' ').trim();
+              const country=pick('select'),list=all('.directory details'),options=Array.from(country.options),errors=[],check=(v,k)=>{if(!v)errors.push(k)};
+              check(options.length===28&&list.length===28,'count');
+              check(root.scrollWidth<=root.clientWidth+1&&root.getBoundingClientRect().right<=innerWidth+2,'root');
+              check(pick('img').getBoundingClientRect().width>100,'image');
+              check(all('nav.service a').map(e=>e.pathname).join('|')==='/service-und-beratung/individuelle-anfrage/|/service-und-beratung/service-zu-meiner-bestellung/','contact');
+              check(pick('a[href^="tel:"]').getAttribute('href')==='tel:+4945170980400','telephone');
+              const before=document.querySelector('header select:not(.ba-land)')?.value;
+              let n=0;
+              for(let i=0;i<options.length;i++){
+                const label=options[i].text, item=list[i], isCH=label==='Schweiz';
+                country.selectedIndex=i; country.dispatchEvent(new Event('change',{bubbles:true}));
+                check(pick('#ba-parcelCountry').innerText.trim()===label&&pick('#ba-freightCountry').innerText.trim()===label,label+' headings');
+                check(visible(pick('#ba-gratis'))===['Deutschland','Österreich','Niederlande','Belgien'].includes(label),label+' free');
+                check(visible(pick('#ba-swiss'))===isCH,label+' Swiss');
+                check(item.querySelector('summary span').textContent===label,label+' list');
+                const amounts=Array.from(item.querySelectorAll('td'),x=>clean(x.textContent));
+                for(let j=0;j<(isCH?2:1);j++){
+                  if(isCH)pick(j?'#ba-high':'#ba-low').click();
+                  const actual=all('.prices td').map(x=>clean(x.innerText));
+                  check(actual.length===9&&actual.every((v,k)=>amounts[k+j*9]===v),label+' tariff '+j+' '+actual[0]);n+=actual.length;
+                }
+              }
+              country.value='Deutschland';country.dispatchEvent(new Event('change',{bubbles:true}));
+              check(clean(pick('#ba-r0').innerText)==='9,50 €'&&clean(pick('#ba-r4').innerText)==='93,50 €','DE values');
+              check(document.querySelector('header select:not(.ba-land)')?.value===before,'shop country');
+              check(root.scrollWidth<=root.clientWidth+1,'overflow');
+              return [errors,n,innerWidth,innerHeight,root.clientWidth]
+              """)
+              log(mode,'all tariff checks',result)
+              assert not result[0] and result[1]==261
+              click('#ba-openList')
+              wait("document.querySelector('#ba-overview').open")
+              time.sleep(.55)
+              checked=js("""
+              const root=document.querySelector('#ba-lieferung'),ds=Array.from(root.querySelectorAll('.directory details')),bad=[];
+              for(const d of ds){
+               const s=d.querySelector('summary'),sign=()=>getComputedStyle(s,'::after').content;
+               const plus=sign();s.click();const minus=sign();
+               if(!d.open||plus===minus||!d.querySelector('table').getClientRects().length||d.scrollWidth>d.clientWidth+1||root.scrollWidth>root.clientWidth+1)bad.push(s.innerText);
+               s.click();if(d.open)bad.push('close');
+              }
+              return bad""")
+              log(mode,'28 accordions opened and closed, issues',checked)
+              assert not checked
+              if mode=='modal':
+                  assert js("return !document.querySelector('#floatingContactNode')?.getClientRects().length")
+                  click('.modal.show button.btn-close')
+                  wait("!document.querySelector('.modal.show #ba-lieferung')")
+              log('PASS',TARGET,mode)
+          try:
+              d.set_page_load_timeout(70)
+              cap=d.capabilities
+              log('Browser',cap.get('browserName'),cap.get('browserVersion'),cap.get('platformName'))
+              assert cap['browserName'].lower()=='safari'
+              if TARGET=='safari':d.set_window_size(1366,950)
+              else:assert cap['platformName'].lower()=='ios'
+              d.get(BASE+'/liefer-und-versandkosten')
+              assert js("return /iPhone/.test(navigator.userAgent)&&innerWidth<510" if TARGET=='iphone' else "return /Macintosh/.test(navigator.userAgent)&&innerWidth>=900")
+              consent()
+              test('page')
+              d.get(BASE+'/cea-fre18-stabhandbrause-mit-brauseschlauch-aus-edelstahl-schlauchlaenge-150cm-ohne-wandanschlussbogen-und-brausehalter-schlauchfarbe-edelstahl-edelstahl-satiniert-fre18is')
+              consent()
+              link=wait("Array.from(document.links).find(a=>a.innerText.includes('zzgl.')&&a.innerText.includes('Versandkosten')&&a.getClientRects().length)")
+              js("arguments[0].scrollIntoView({block:'center',behavior:'instant'})",link)
+              time.sleep(.6)
+              link.click()
+              wait("!!document.querySelector('.modal.show #ba-lieferung')")
+              time.sleep(.7)
+              test('modal')
+              js("arguments[0].click()",link)
+              wait("!!document.querySelector('.modal.show #ba-lieferung')")
+              log('PASS',TARGET,'reopened')
+          finally:
+              d.quit()
+          PY
