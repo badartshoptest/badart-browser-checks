@@ -8,7 +8,7 @@ permissions:
 jobs:
   safari:
     if: github.repository == 'badartshoptest/badart-browser-checks' && github.event.repository.private == false && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && github.ref == 'refs/heads/qa/cart-payments-safari-2026-12-24'
-    name: Safari shipping threshold NL BE ${{ matrix.mode }} ${{ matrix.target }}
+    name: Safari country change notices ${{ matrix.mode }} ${{ matrix.target }}
     strategy:
       fail-fast: false
       max-parallel: 1
@@ -38,7 +38,7 @@ jobs:
           python -m pip install --disable-pip-version-check -r requirements.txt
           python -m unittest -q test_mechanism test_login
           sudo /usr/bin/safaridriver --enable
-      - name: Check Dutch and Belgian shipping in both carts
+      - name: Check country changes and shipping notices in both carts
         env:
           QA_MODE: ${{ matrix.mode }}
         run: |
@@ -274,7 +274,7 @@ jobs:
                   log('PERF drawer issue',{'kind':type(e).__name__,'status':overlay()})
                   check('drawer measured',False)
                   nav(CART)
-          countries=('Deutschland','Niederlande','Belgien','Frankreich')
+          countries=('Deutschland','Niederlande','Belgien','Frankreich','Österreich')
           start_land=None
           added=set()
           category=['/bad/badaccessoires/','/bad/badaccessoires/bademantelhaken/','/bad/badaccessoires/ablagen/','/bad/badaccessoires/badetuchhalter/']
@@ -291,36 +291,7 @@ jobs:
               wait("performance.timeOrigin!=="+str(old)+"&&location.pathname==='/checkout/cart'&&document.readyState==='complete'",55)
               settled(M,lambda x:land()==c)
           def goods(a):return sum(x[1] for x in a['items'])
-          def inspect_benefit(k,a,c,expected):
-              require(at('/checkout/cart'))
-              ship=a['ship']
-              msg=js("""const r=document.querySelector(arguments[0]),g=[...r.querySelectorAll('.ba-goal')].filter(e=>/Versand/i.test(e.innerText));return g.map(e=>{const b=e.getBoundingClientRect();return [e.innerText.trim().replace(/\\s+/g,' '),b.width>0&&b.height>0&&e.scrollWidth<=e.clientWidth+2&&getComputedStyle(e).visibility==='visible',!!e.querySelector('.ba-goal-track'),e.classList.contains('ba-goal-ok')]})""",root(k))
-              target=c!='Frankreich'
-              free=target and expected>=200000
-              check('country matches',land(k)==c)
-              check('no discounts, correct subtotal and total',goods(a)==expected and a['total']==expected+ship and not a['discounts'])
-              check('shipping fee',ship==0 if free else ship>0)
-              check('benefit count',len(msg)==int(target))
-              if target:
-                  check('benefit visible',len(msg)==1 and msg[0][1] and msg[0][2]==(not free) and msg[0][3]==free)
-                  goal=[x for x in a['goals'] if x[0]=='ship']
-                  check('correct shipping message',len(goal)==1 and (('Versandkostenfrei' in msg[0][0]) if free else goal[0][2]==200000-expected and 'bis zum kostenlosen Versand' in msg[0][0]))
-              check('bonus bar still present',any(x[0]=='bonus' and x[1] for x in a['goals']))
-              report('SHIPPING',c,k,'goodsCents',goods(a),'shippingCents',ship,'totalCents',a['total'],'benefit',msg[0][0] if msg and re.fullmatch(r'[✓\s\w.,€]+',msg[0][0]) and len(msg[0][0])<85 else 'none')
-          def validate(c,expected):
-              stage('verify '+c+' '+str(expected))
-              a=settled(M,lambda a:land()==c)
-              inspect_benefit(M,a,c,expected)
-              b=drawer_probe(0)
-              if b is None:
-                  check('no mini result '+c+' '+str(expected),False)
-                  nav(CART)
-                  settled(M)
-                  return
-              inspect_benefit(O,b,c,expected)
-              check('same in both carts',all(a[k]==b[k] for k in ('total','ship','goals','discounts','pay')) and sorted(a['items'])==sorted(b['items']))
-              closemini()
-              settled(M,lambda x:land()==c)
+          allowed={urlsplit(TAP).path}
           def add_product(path,expected):
               require(path in allowed and path.startswith('/') and re.fullmatch(r'/[a-zA-Z0-9._~%+-]+',path))
               prev=set(added)
@@ -347,79 +318,65 @@ jobs:
               log('item cents',{'actual':price,'expected':expected})
               require(not expected or price==expected)
               return pid
-          def quantity(pid,n):
-              require(pid in added and 1<=n<=12 and at('/checkout/cart'))
-              if any(x['id']==pid and x['n']==n for x in rows()):return
-              stage('quantity '+str(n))
-              js("""const a=[...document.querySelectorAll('main .line-item-product input[name=quantity]')].find(i=>i.form?.action===location.origin+'/checkout/line-item/change-quantity/'+arguments[0]);
-              if(!a||a.form.method!=='post'||a.disabled||!a.getClientRects().length)throw Error('qty');a.scrollIntoView({block:'center'});a.focus();a.value=String(arguments[1]);a.dispatchEvent(new Event('input',{bubbles:true}));a.dispatchEvent(new Event('change',{bubbles:true}));a.blur()""",pid,n)
-              settled(M,lambda a:any(x['id']==pid and x['n']==n for x in rows()))
-          allowed={urlsplit(TAP).path}
-          def exact_plan(unit):
-              pool={}
-              for path in category:
-                  stage('read public category prices')
-                  nav(BASE+path)
-                  wait('document.readyState==="complete"&&!!document.querySelector(".product-box .product-name")')
-                  cards=js(r"""return [...document.querySelectorAll('.product-box')].map(e=>{const a=e.querySelector('a.product-name'),p=e.querySelector('.product-price')?.innerText.trim().match(/^([\d.]+),(\d{2})\s*€/);
-                  if(!a||new URL(a.href).origin!==location.origin||!p)return null;
-                  return [new URL(a.href).pathname,Number(p[1].replace(/\./g,'')+p[2]),!!e.querySelector('button.btn-buy')] }).filter(Boolean)""")
-                  for u,v,direct in cards:
-                      if re.fullmatch(r'/(?:gessi|antoniolupi|cosmic|avenarius|frost|dovb)-[a-zA-Z0-9._~%+-]+',u) and BASE+u!=TAP and 1000<=v<200000:
-                          pool[u]=(v,direct)
-              combos={}
-              for url,(p,direct) in pool.items():
-                  for q in range(1,11):
-                      if q*p>=200000:break
-                      combos.setdefault(p*q,[]).append((url,p,q,direct))
-              plans=[]
-              for n in range(1,11):
-                  remain=200000-n*unit
-                  for x,v in combos.items():
-                      if x>remain:continue
-                      for i in v:
-                          for j in ([None] if x==remain else combos.get(remain-x,[])):
-                              if j and j[0]==i[0]:continue
-                              a=[(urlsplit(TAP).path,unit,n,True),i]+([j] if j else [])
-                              if not any(z[2]>1 for z in a):continue
-                              cost=sum((3 if z[2]>1 else 0)+z[2]+(0 if z[3] else 4)+10 for z in a)+min(z[1] for z in a if z[2]>1)/3000
-                              plans.append((cost,a))
-              log('catalog',{'items':len(pool),'solutions':len(plans)})
-              require(plans)
-              return min(plans,key=lambda t:t[0])[1]
+          def observe():
+              js(r"""
+              if(window.noticeStop)window.noticeStop();
+              let running=true,frames=0;
+              const seen=new Set(),shown=new Set(),start=performance.now();
+              function scan(paint){
+                  const nodes=document.querySelectorAll('.alert,[title*="Versandart"],[data-bs-original-title*="Versandart"],[data-bs-title*="Versandart"],[class*="shipping"][class*="changed"],[aria-label*="Versandart"]');
+                  for(const n of nodes){
+                      const t=[n.textContent,n.title,n.getAttribute('data-bs-original-title'),n.getAttribute('data-bs-title'),n.getAttribute('aria-label')].join(' ').replace(/\s+/g,' ').trim();
+                      const k=/Versandart.*Standardversand.*geändert/.test(t)?'standard':/Versandart.*automatisch/.test(t)?'auto':/versand|lieferland/i.test(t)?'shipping':t?'other':'empty';
+                      const p=n.closest('.cart-offcanvas')?'mini':n.closest('main')?'main':'outside',cls=Array.from(n.classList).filter(x=>/^(?:alert|icon|sfw-|shipping-)[a-z-]*$/i.test(x)).join('.');
+                      const v=p+' '+k+' '+cls;
+                      seen.add(v);
+                      if(!paint)continue;
+                      const r=n.getBoundingClientRect(),style=getComputedStyle(n);
+                      if(r.width&&r.height&&style.visibility==='visible'&&style.opacity!=='0'&&r.right>0&&r.left<innerWidth)shown.add(v+' '+Math.round(r.width)+'x'+Math.round(r.height)+(n.scrollWidth>n.clientWidth+2?' overflow':''));
+                  }
+              }
+              const observer=new MutationObserver(()=>scan(false));
+              observer.observe(document.body,{childList:true,subtree:true});
+              function tick(){if(running&&performance.now()-start<14000){frames++;scan(true);requestAnimationFrame(tick)}}
+              tick();
+              window.noticeStop=()=>{running=false;observer.disconnect();scan(true);return {frames,seen:[...seen].slice(0,8),shown:[...shown].slice(0,8)}};
+              """)
+          def audit(k,c):
+              a=settled(k,lambda x:land(k)==c)
+              trace=js("return window.noticeStop?.()||null")
+              info=js("""const r=document.querySelector(arguments[0]),s=r.querySelector('select[name=shippingMethodId]'),n=r.querySelector('.offcanvas-shipping-info .shipping-label small');
+              return [s?.options.length||0,s?.selectedOptions[0]?.textContent.trim()==='Standardversand '+arguments[1],n?.textContent.trim()==='(Standardversand '+arguments[1]+')',!!r.querySelector('.badart-single-shipping-paid'),!!r.querySelector('.badart-mini-grandtotal'),!!r.querySelector('select[name=countryId]')];""",root(k),c)
+              log('NOTICE '+k+' '+c,[a['ship'],info,trace])
+              check('priced, unchanged guest basket '+k+' '+c,a['total']==goods(a)+a['ship'] and len(a['items'])==1 and a['pay']==original and not a['discounts'])
+              check('no visible replacement '+k+' '+c,trace and trace['frames'] and not any(re.search(' (standard|auto|shipping) ',v) for v in trace['shown']))
           def guest_test():
               global changed,start_land,original
               require(guest and TARGET=='safari')
               nav(CART)
               require(snapshot() is None)
               changed=True
-              anchor=add_product(urlsplit(TAP).path,None)
+              add_product(urlsplit(TAP).path,None)
               a=settled(M)
               original=a['pay']
               start_land=land()
               require(start_land=='Deutschland' and original==PP)
-              select_land('Niederlande')
-              a=settled(M)
-              unit=goods(a)
-              report('INITIAL Netherlands cents',unit)
-              if unit==13116:
-                  plan=[(urlsplit(TAP).path,unit,3,True),('/gessi-rettangolo-handtuchhalter-coffee-bronze-gebuerstet-pvd-20961761',103056,1,False),('/cosmic-architect-s-handtuchstange-chrom-2350169',8228,7,True)]
-              else:plan=exact_plan(unit)
-              log('plan',[[v,n] for u,v,n,_ in plan])
-              active=[(anchor,unit,plan[0][2])]
-              for u,v,n,_ in plan[1:]:
-                  allowed.add(u)
-                  active.append((add_product(u,v),v,n))
-              pid,delta,q=min((x for x in active if x[2]>1),key=lambda x:x[1])
-              for i,_,n in active:quantity(i,n-1 if i==pid else n)
-              for offset,labels in [(-1,['Niederlande','Belgien']),(0,['Belgien','Niederlande']),(1,['Niederlande','Belgien'])]:
-                  quantity(pid,q+offset)
-                  for c in labels:
-                      select_land(c)
-                      validate(c,200000+offset*delta)
-              quantity(pid,q-1)
-              select_land('Frankreich')
-              validate('Frankreich',goods(settled(M)))
+              for c in ['Niederlande','Belgien','Österreich','Deutschland','Frankreich','Niederlande']:
+                  select_land(c)
+                  observe()
+                  audit(M,c)
+              require(drawer_probe(0) and land(O)=='Niederlande')
+              for c in ['Belgien','Deutschland','Österreich','Frankreich','Niederlande','Deutschland']:
+                  stage('mini to '+c)
+                  observe()
+                  js("""const s=document.querySelector('.cart-offcanvas.show select[name=countryId]'),o=[...s.options].find(x=>x.textContent.trim()===arguments[0]&&!x.disabled);
+                  if(!o||s.disabled||!s.getClientRects().length||s.value===o.value||s.form?.name!=='confirmShippingForm')throw Error('mini country');
+                  window.oldCountryNode=s;s.scrollIntoView({block:'center'});s.value=o.value;s.dispatchEvent(new Event('change',{bubbles:true}))""",c)
+                  wait('!window.oldCountryNode?.isConnected',15)
+                  audit(O,c)
+              closemini()
+              settled(M)
+              check('country persisted after close',land()==start_land)
           def restore():
               stage('restore isolated guest cart')
               require(guest)
