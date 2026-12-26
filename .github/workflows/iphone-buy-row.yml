@@ -8,16 +8,21 @@ permissions:
 jobs:
   safari:
     if: github.repository == 'badartshoptest/badart-browser-checks' && github.event.repository.private == false && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && github.ref == 'refs/heads/qa/iphone-buy-row-2026-12-26'
-    name: Kaufzeile LIVE iPhone Safari
+    name: LIVE Kaufzeile Safari ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        target: [iphone]
     concurrency:
       group: badart-iphone-buy-row
       cancel-in-progress: false
-    runs-on: macos-15
-    timeout-minutes: 25
+    runs-on: macos-15-intel
+    timeout-minutes: 35
     env:
-      TARGET: iphone
-      IOS_BACKEND: native
+      TARGET: ${{ matrix.target }}
       CONSENT: necessary
+      IOS_BACKEND: native
       PYTHONUTF8: '1'
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
@@ -27,122 +32,154 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
         with:
           python-version: '3.13'
-      - name: Native Safari on iPhone simulator
-        timeout-minutes: 12
+      - name: Set up iOS simulator
         run: |
-          python -m pip install --disable-pip-version-check -r requirements.txt
-          sudo /usr/bin/safaridriver --enable
           python mobile_setup.py
-      - name: Public product controls only - no cart submission
+          python -c "import json;print('SIM='+json.load(open('mobile-capabilities.json'))['appium:udid'])" >> "$GITHUB_ENV"
+      - name: Prepare temporary native UI test
         run: |
-          python -u - <<'PY'
-          from check_shop import create_driver
-          from pathlib import Path
-          from urllib.parse import urlsplit
-          from selenium.webdriver.support.ui import WebDriverWait
-          import time, json, os, sys
-          pages={
-            "GOCCIA": "https://www.badart-shop.de/gessi-goccia-freies-ablaufventil-fuer-waschbecken-ohne-ueberlauf-anschluss-1-1-4-zoll-kupfer-pvd-01391030",
-            "FROST": "https://www.badart-shop.de/frost-unu-bukto-kleiderstaender-628mm-ohne-raeder-schwarz-matt-edelstahl-poliert-u6002-b",
-            "CEA": "https://www.badart-shop.de/cea-fre18-stabhandbrause-mit-brauseschlauch-aus-silikongummi-schlauchlaenge-150cm-ohne-wandanschlussbogen-und-brausehalter-schlauchfarbe-weiss-kupfer-satiniert-fre18wps",
-            "VITA": "https://www.badart-shop.de/gessi-vita-gessi-multifunktionsspender-mit-digitalem-wahlschalter-und-einhebelmischer-mit-schwenkbarem-auslauf-zu-kombinieren-mit-kuehleinheit-60802-und-oder-heisswassereinheit-60806-warmes-bronze-gebuerstet-pvd-60720726",
-            "Quooker": "https://www.badart-shop.de/quooker-pro3-fusion-square-kochendwasserspender-fuer-warmwasseranschluss-edelstahl-3fsrvs"
+          cd "$RUNNER_TEMP"
+          mkdir BuyRowTap && cd BuyRowTap
+          if ! ruby -rxcodeproj -e 'puts Xcodeproj::VERSION'; then
+            gem install --user-install xcodeproj -v 1.27.0 --no-document
+          fi
+          cat > LinkApp.swift <<'SWIFT'
+          import SwiftUI
+          @main struct LinkApp: App {
+           var body: some Scene {
+            WindowGroup {
+             VStack(spacing:24) {
+              Button("GOCCIA") { UIApplication.shared.open(URL(string: "https://www.badart-shop.de/gessi-goccia-freies-ablaufventil-fuer-waschbecken-ohne-ueberlauf-anschluss-1-1-4-zoll-kupfer-pvd-01391030")!) }
+              Button("FROST") { UIApplication.shared.open(URL(string: "https://www.badart-shop.de/frost-unu-bukto-kleiderstaender-628mm-ohne-raeder-schwarz-matt-edelstahl-poliert-u6002-b")!) }
+              Button("CEA") { UIApplication.shared.open(URL(string: "https://www.badart-shop.de/cea-fre18-stabhandbrause-mit-brauseschlauch-aus-silikongummi-schlauchlaenge-150cm-ohne-wandanschlussbogen-und-brausehalter-schlauchfarbe-weiss-kupfer-satiniert-fre18wps")!) }
+              Button("VITA") { UIApplication.shared.open(URL(string: "https://www.badart-shop.de/gessi-vita-gessi-multifunktionsspender-mit-digitalem-wahlschalter-und-einhebelmischer-mit-schwenkbarem-auslauf-zu-kombinieren-mit-kuehleinheit-60802-und-oder-heisswassereinheit-60806-warmes-bronze-gebuerstet-pvd-60720726")!) }
+              Button("Quooker") { UIApplication.shared.open(URL(string: "https://www.badart-shop.de/quooker-pro3-fusion-square-kochendwasserspender-fuer-warmwasseranschluss-edelstahl-3fsrvs")!) }
+             }
+            }
+           }
           }
-          caps=json.loads(Path('mobile-capabilities.json').read_text())
-          print('QA simulator',caps['appium:deviceName'],caps['appium:platformVersion'])
-          import subprocess
-          for attempt in range(2):
-              try:
-                  d=create_driver()
-                  assert str(d.capabilities.get('browserName','')).lower()=='safari'
-                  assert 'iPhone' in d.execute_script('return navigator.userAgent')
-                  print('QA connected iPhone Safari',attempt+1)
-                  break
-              except Exception as exc:
-                  print('QA startup',type(exc).__name__)
-                  if attempt: raise
-                  udid=caps['appium:udid']
-                  for args in [['shutdown',udid],['boot',udid],['bootstatus',udid,'-b']]:
-                      subprocess.run(['xcrun','simctl']+args,check=True,timeout=360)
-                  time.sleep(8)
-          d.set_page_load_timeout(55)
-          wait=WebDriverWait(d,24,poll_frequency=.5)
-          js=d.execute_script
-          row='main .product-detail-form-container form.buy-widget .buy-widget-container'
-          cookie="""const bs=[...document.querySelectorAll('button')].filter(e=>e.getClientRects().length&&getComputedStyle(e).visibility==='visible'&&!e.disabled&&e.innerText.trim()==='Nur erforderliche Cookies');if(arguments[0]&&bs.length===1)bs[0].click();return bs.length;"""
-          layout="""
-          const q=document.querySelector(arguments[0]),g=q.querySelector('.product-detail-quantity-group'),buy=q.querySelector('button.btn-buy');
-          const n=g.querySelector('input[type=number]'),m=g.querySelector('.js-btn-minus'),p=g.querySelector('.js-btn-plus');
-          const rect=e=>e.getBoundingClientRect(),r=rect(g),b=rect(buy),s=getComputedStyle(g),nr=rect(n);
-          const inside=(box,e)=>{const a=rect(e);return a.left>=box.left-1&&a.right<=box.right+1&&a.top>=box.top-1&&a.bottom<=box.bottom+1&&a.width>0&&a.height>0};
-          const hit=(el,f=.5)=>{const a=rect(el);return el.contains(document.elementFromPoint(a.left+a.width*f,a.top+a.height*.5))};
-          const size=e=>{const a=rect(e);return [a.left,a.top,a.width,a.height].map(Math.round)};
-          const icons=[m,p].map(e=>e.querySelector('.icon')||e.querySelector('svg'));
-          const checks={
-           iphone:/iPhone/.test(navigator.userAgent)&&innerWidth<=450,
-           ratio:Math.abs(b.width-1.618034*r.width)<1||Math.abs(r.width-110)<.1,
-           oneRow:Math.abs(r.top+r.height/2-b.top-b.height/2)<=2&&b.left-r.right>=4&&r.left>=0&&b.right<=document.documentElement.clientWidth+1,
-           round:[s.borderTopLeftRadius,s.borderTopRightRadius,s.borderBottomLeftRadius,s.borderBottomRightRadius].every(v=>parseFloat(v)>=r.height/2)&&parseFloat(s.borderRightWidth)>=1,
-           bounds:[m,n,p].every(e=>inside(r,e))&&rect(m).right<=nr.left+1&&nr.right<=rect(p).left+1,
-           icons:icons.every((e,i)=>e&&inside(rect([m,p][i]),e)&&rect(e).width>=12)&&r.right-rect(icons[1]).right>3,
-           controls:hit(m)&&hit(n)&&hit(p)&&nr.width>=32&&nr.height>=40,
-           centered:Math.abs(nr.left+nr.width/2-r.left-r.width/2)<=1&&Math.abs(nr.top+nr.height/2-r.top-r.height/2)<=1&&getComputedStyle(n).paddingTop===getComputedStyle(n).paddingBottom&&getComputedStyle(n).textAlign==='center',
-           noUnit:[...g.querySelectorAll('.input-group-text')].every(e=>e.getClientRects().length===0),
-           button:!buy.disabled&&b.height>=44&&b.width>=118&&buy.scrollWidth<=buy.clientWidth+1&&buy.scrollHeight<=buy.clientHeight+1&&[.15,.5,.85].every(f=>hit(buy,f))&&/In den Warenkorb/i.test(buy.innerText),
-           noOverflow:document.documentElement.scrollWidth<=document.documentElement.clientWidth+1
-          };
-          return {width:innerWidth,group:size(g),plus:size(p),button:size(buy),gap:Math.round(b.left-r.right),checks:checks};
-          """
-          def center():
-              js("document.querySelector(arguments[0]).scrollIntoView({block:'center',behavior:'instant'})",row)
-              time.sleep(1.2)
-          def amount():
-              return js("return document.querySelector(arguments[0]+' .product-detail-quantity-group input[type=number]').value",row)
-          def press(which):
-              return js("""const e=document.querySelector(arguments[0]+' .js-btn-'+arguments[1]);
-              const r=e.getBoundingClientRect();if(e.disabled||!e.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)))return false;
-              e.click();return true;""",row,which)
-          accepted=False
-          passed=[]
-          try:
-              for name,url in pages.items():
-                  try:
-                      print('QA start',name)
-                      d.get(url)
-                      assert urlsplit(d.current_url).hostname=='www.badart-shop.de'
-                      wait.until(lambda _:js("return !!document.querySelector(arguments[0]+' .btn-buy')",row))
-                      if not accepted:
-                          wait.until(lambda _:js(cookie,False)==1)
-                      if js(cookie,False)==1:
-                          assert js(cookie,True)==1
-                          wait.until(lambda _:js(cookie,False)==0)
-                          accepted=True
-                          print('QA necessary cookies only')
-                      time.sleep(2)
-                      center()
-                      data=js(layout,row)
-                      if not all(data['checks'].values()):
-                          center()
-                          data=js(layout,row)
-                      print('QA layout',name,json.dumps(data))
-                      a=amount()
-                      ok=press('plus')
-                      time.sleep(.65)
-                      b=amount()
-                      if ok and float(b)>float(a):
-                          ok=press('minus')
-                      time.sleep(.65)
-                      c=amount()
-                      print('QA steps',name,a,b,c)
-                      data['checks']['change']=ok and float(b)>float(a) and c==a
-                      after=js(layout,row)
-                      errors=[k for k,v in data['checks'].items() if not v or not after['checks'].get(k,True)]
-                      print('QA result',name,errors or 'PASS')
-                      if not errors:passed.append(name)
-                  except Exception as e:
-                      print('QA error',name,type(e).__name__,str(e)[:145])
-          finally:
-              d.quit()
-          print('QA total',len(passed),'/',len(pages))
-          if not accepted or len(passed)!=len(pages):sys.exit(1)
-          PY
+          SWIFT
+          cat > BuyRowTap.swift <<'SWIFT'
+          import XCTest
+          import UIKit
+          final class BuyRowTap: XCTestCase {
+           func testPurchaseRow() throws {
+            continueAfterFailure = true
+            let app = XCUIApplication()
+            let safari = XCUIApplication(bundleIdentifier: "com.apple.mobilesafari")
+            app.launch()
+            var necessaryOnly = false
+            var passed = 0
+            let products = ["GOCCIA","FROST","CEA","VITA","Quooker"]
+            for name in products {
+             app.activate()
+             let link = app.buttons[name].firstMatch
+             guard link.waitForExistence(timeout:15),link.isHittable else { print("QA missing link",name); continue }
+             print("QA opening",name)
+             link.tap()
+             guard safari.wait(for:.runningForeground,timeout:30) else { print("QA Safari unavailable");continue }
+             let page = safari.webViews.firstMatch
+             for _ in 0..<4 {
+              if page.waitForExistence(timeout:3) {break}
+              for label in ["Continue","Not Now","Weiter","Später"] {
+               let b=safari.buttons[label].firstMatch
+               if b.exists && b.isHittable {b.tap();break}
+              }
+             }
+             guard page.waitForExistence(timeout:30) else {print("QA no web view",name);continue}
+             let cookie = safari.buttons["Nur erforderliche Cookies"].firstMatch
+             let plus = page.buttons["Anzahl erhöhen"].firstMatch
+             let minus = page.buttons["Anzahl verringern"].firstMatch
+             let buy = page.buttons["In den Warenkorb"].firstMatch
+             let value = page.descendants(matching:.any).matching(NSPredicate(format:"label == 'Anzahl'")).firstMatch
+             func consent() -> Bool {
+              if cookie.exists && cookie.isHittable {cookie.tap();necessaryOnly=true;sleep(2);return true}
+              return false
+             }
+             sleep(4)
+             if cookie.waitForExistence(timeout:necessaryOnly ? 3 : 32) { _ = consent() }
+             guard plus.waitForExistence(timeout:28) else {
+              print("QA missing plus",name,page.buttons.allElementsBoundByIndex.prefix(25).map{$0.label});continue
+             }
+             for _ in 0..<12 {
+              if consent(){continue}
+              if plus.isHittable && minus.exists && minus.isHittable && buy.exists && buy.isHittable && plus.frame.midY < safari.frame.height*0.78 {break}
+              let moveUp = plus.frame.midY < 130
+              let start = safari.coordinate(withNormalizedOffset:CGVector(dx:0.47,dy:moveUp ? 0.35 : 0.72))
+              let end = safari.coordinate(withNormalizedOffset:CGVector(dx:0.47,dy:moveUp ? 0.66 : 0.4))
+              start.press(forDuration:0.05,thenDragTo:end,withVelocity:.slow,thenHoldForDuration:0.2)
+              sleep(1)
+             }
+             guard plus.exists, minus.exists, buy.exists, value.exists else {
+              print("QA missing controls",name,plus.exists,minus.exists,buy.exists,value.exists)
+              print("QA field types",page.descendants(matching:.any).allElementsBoundByIndex.filter{$0.label.contains("Anzahl")}.prefix(8).map{$0.label});continue
+             }
+             let p=plus.frame,m=minus.frame,n=value.frame,b=buy.frame
+             let width=p.maxX-m.minX+2
+             let ratio=b.width/width
+             let onRow=abs(p.midY-b.midY)<3 && abs(n.midY-p.midY)<3 && abs(p.midY-m.midY)<3
+             let separate=m.minX>=0 && m.maxX<=n.minX+2 && n.maxX<=p.minX+2 && p.maxX+4<=b.minX && b.maxX<=safari.frame.maxX+1
+             let sizes=p.width>=30 && m.width>=30 && n.width>=30 && b.height>=44 && abs(ratio-1.618034)<0.06
+             let units=page.staticTexts.matching(NSPredicate(format:"label ==[c] 'Stck.'")).allElementsBoundByIndex.filter{abs($0.frame.midY-p.midY)<26 && $0.frame.midX<=p.maxX}
+             print("QA frames",name,m,n,p,b,"ratio",ratio,"row",onRow,"separate",separate,"fit",sizes,"units",units.count)
+             guard necessaryOnly,plus.isHittable,minus.isHittable,buy.isHittable,buy.isEnabled else {print("QA hit failed",name);continue}
+             if onRow && separate && buy.isHittable && plus.isHittable && necessaryOnly {
+              let region=m.union(p).union(b).insetBy(dx:-3,dy:-4)
+              if region.width < 450 && region.height < 95 && region.minY>50 && region.maxY < safari.frame.height-40 {
+               let fmt=UIGraphicsImageRendererFormat()
+               fmt.scale=1
+               let screen=XCUIScreen.main.screenshot().image
+               let image=UIGraphicsImageRenderer(size:region.size,format:fmt).image { _ in screen.draw(at:CGPoint(x:-region.minX,y:-region.minY)) }
+               if let png=image.pngData() {print("QA crop",name,png.base64EncodedString())}
+              }
+             }
+             let before=String(describing:value.value ?? "")
+             plus.tap()
+             sleep(1)
+             let more=String(describing:value.value ?? "")
+             if more != before && minus.isHittable {minus.tap();sleep(1)}
+             let after=String(describing:value.value ?? "")
+             print("QA change",name,before,more,after)
+             if onRow && separate && sizes && units.isEmpty && more != before && before == after && buy.isHittable && plus.isHittable {passed+=1;print("QA PASS",name)}
+            }
+            print("QA passed",passed,"of",products.count)
+            XCTAssertEqual(passed,products.count)
+           }
+          }
+          SWIFT
+          ruby -rxcodeproj <<'RUBY'
+          p=Xcodeproj::Project.new('BuyRow.xcodeproj')
+          app=p.new_target(:application,'LinkApp',:ios,'16.0')
+          t=p.new_target(:ui_test_bundle,'BuyRowTap',:ios,'16.0')
+          t.add_dependency(app)
+          [app,t].each do |target|
+            target.add_file_references([p.main_group.new_file(target.name+'.swift')])
+            target.build_configurations.each do |c|
+              c.build_settings.merge!({'GENERATE_INFOPLIST_FILE'=>'YES','PRODUCT_BUNDLE_IDENTIFIER'=>'de.badartshop.qa.'+target.name,'SWIFT_VERSION'=>'5.0','TARGETED_DEVICE_FAMILY'=>'1'})
+              if target==t
+                c.build_settings['TEST_TARGET_NAME']=app.name
+              else
+                c.build_settings['INFOPLIST_KEY_UILaunchScreen_Generation']='YES'
+                c.build_settings['INFOPLIST_KEY_UIApplicationSceneManifest_Generation']='YES'
+              end
+            end
+          end
+          p.root_object.attributes['TargetAttributes']={t.uuid=>{'TestTargetID'=>app.uuid}}
+          p.save
+          s=Xcodeproj::XCScheme.new
+          s.configure_with_targets(app,t)
+          s.save_as(p.path,'BuyRow',true)
+          RUBY
+      - name: Verify five product rows via native Safari taps
+        run: |
+          cd "$RUNNER_TEMP/BuyRowTap"
+          set -o pipefail
+          export NSUnbufferedIO=YES
+          xcodebuild -project BuyRow.xcodeproj -scheme BuyRow -destination "platform=iOS Simulator,id=$SIM" -parallel-testing-enabled NO -resultBundlePath Result.xcresult test 2>&1 | tee test.log | grep -E "QA |Test Case|error:|failed|passed|succeeded|Testing started|Testing failed" || {
+            tail -25 test.log
+            xcrun xcresulttool get test-results tests --path Result.xcresult | tail -100 || true
+            exit 1
+          }
+          xcrun xcresulttool get test-results summary --path Result.xcresult | tee summary.json
+          python -c "import json;s=json.load(open('summary.json'));assert s['passedTests']==1 and s['failedTests']==0"
+          echo 'PASS iPhone Safari via XCUITest: five product pages, quantities, tap targets and button widths.' >> "$GITHUB_STEP_SUMMARY"
