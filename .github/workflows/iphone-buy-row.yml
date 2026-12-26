@@ -12,7 +12,7 @@ jobs:
     concurrency:
       group: badart-iphone-buy-row
       cancel-in-progress: false
-    runs-on: macos-15-intel
+    runs-on: macos-15
     timeout-minutes: 25
     env:
       TARGET: iphone
@@ -50,7 +50,21 @@ jobs:
           }
           caps=json.loads(Path('mobile-capabilities.json').read_text())
           print('QA simulator',caps['appium:deviceName'],caps['appium:platformVersion'])
-          d=create_driver()
+          import subprocess
+          for attempt in range(2):
+              try:
+                  d=create_driver()
+                  assert str(d.capabilities.get('browserName','')).lower()=='safari'
+                  assert 'iPhone' in d.execute_script('return navigator.userAgent')
+                  print('QA connected iPhone Safari',attempt+1)
+                  break
+              except Exception as exc:
+                  print('QA startup',type(exc).__name__)
+                  if attempt: raise
+                  udid=caps['appium:udid']
+                  for args in [['shutdown',udid],['boot',udid],['bootstatus',udid,'-b']]:
+                      subprocess.run(['xcrun','simctl']+args,check=True,timeout=360)
+                  time.sleep(8)
           d.set_page_load_timeout(55)
           wait=WebDriverWait(d,24,poll_frequency=.5)
           js=d.execute_script
@@ -66,6 +80,7 @@ jobs:
           const icons=[m,p].map(e=>e.querySelector('.icon')||e.querySelector('svg'));
           const checks={
            iphone:/iPhone/.test(navigator.userAgent)&&innerWidth<=450,
+           ratio:Math.abs(b.width-1.618034*r.width)<1||Math.abs(r.width-110)<.1,
            oneRow:Math.abs(r.top+r.height/2-b.top-b.height/2)<=2&&b.left-r.right>=4&&r.left>=0&&b.right<=document.documentElement.clientWidth+1,
            round:[s.borderTopLeftRadius,s.borderTopRightRadius,s.borderBottomLeftRadius,s.borderBottomRightRadius].every(v=>parseFloat(v)>=r.height/2)&&parseFloat(s.borderRightWidth)>=1,
            bounds:[m,n,p].every(e=>inside(r,e))&&rect(m).right<=nr.left+1&&nr.right<=rect(p).left+1,
