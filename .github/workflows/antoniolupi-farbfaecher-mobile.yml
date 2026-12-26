@@ -32,7 +32,7 @@ jobs:
           from selenium.webdriver.chrome.service import Service
           from selenium.webdriver.common.by import By
           from selenium.webdriver.support.ui import WebDriverWait
-          from selenium.common.exceptions import TimeoutException, WebDriverException, StaleElementReferenceException
+          from selenium.common.exceptions import TimeoutException, WebDriverException, StaleElementReferenceException, ElementClickInterceptedException
           WIDTH = int(os.environ['WIDTH'])
           BASE = 'https://www.badart-shop.de/'
           PAGES = [
@@ -81,13 +81,25 @@ jobs:
           """
           def snapshot():
               return driver.execute_script(SNAP)
+          def tap(element):
+              driver.execute_script("arguments[0].scrollIntoView({block:'center',behavior:'instant'})",element)
+              position={'rect':None,'since':time.monotonic()}
+              def settled(d):
+                  r=d.execute_script("const r=arguments[0].getBoundingClientRect();return [Math.round(r.x),Math.round(r.y)]",element)
+                  if r!=position['rect']: position.update(rect=r,since=time.monotonic())
+                  return time.monotonic()-position['since']>=.6
+              wait.until(settled)
+              try: element.click()
+              except ElementClickInterceptedException:
+                  hit=driver.execute_script("const r=arguments[0].getBoundingClientRect();let e=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);const a=[];for(let n=0;e&&n<4;n++,e=e.parentElement)a.push([e.tagName,e.id,String(e.className)].map(v=>String(v).slice(0,70)).join(' '));return a.join(' / ')||'outside viewport'",element)
+                  print('CLICK INTERCEPTED structural receiver:',hit,flush=True)
+                  raise
           def consent():
-              for e in driver.find_elements(By.CSS_SELECTOR, 'button, input[type=button]'):
-                  try:
-                      t=(e.text or e.get_attribute('value') or '').strip().lower()
-                      if e.is_displayed() and (('notwendig' in t and ('nur' in t or 'technisch' in t)) or t in ('alle ablehnen','ablehnen','nur erforderliche cookies')):
-                          e.click(); return
-                  except StaleElementReferenceException: pass
+              wanted=['Nur notwendige','Nur technisch notwendige','Nur technisch notwendige Cookies','Nur notwendige Cookies','Nur erforderliche Cookies','Ablehnen','Alle ablehnen']
+              element=driver.execute_script("return Array.from(document.querySelectorAll('button,a.btn,input[type=button]')).find(e=>e.getClientRects().length&&getComputedStyle(e).visibility!=='hidden'&&arguments[0].some(t=>t.toLowerCase()===(e.innerText||e.value||'').trim().toLowerCase()))||null",wanted)
+              if element is not None:
+                  element.click()
+                  print('Necessary-only consent selected',flush=True)
           def blocked():
               t=(driver.title or '').lower()
               if re.search(r'access denied|forbidden|just a moment|zugriff verweigert|captcha',t):
@@ -114,13 +126,14 @@ jobs:
           def base_label(t): return t['title'].split(' · ')[0].replace(' (Nicht verfügbar)','')
           def fan_tiles(s): return [(g['name'],t) for g in s['groups'] for t in g['tiles'] if base_label(t)==FAN]
           def clicked(group,title):
+              consent()
               old=snapshot()['heading']
               for g in driver.find_elements(By.CSS_SELECTOR,'.ba-colors[role=group]'):
                   if g.get_attribute('aria-label')!=group: continue
                   for e in g.find_elements(By.CSS_SELECTOR,'button.ba-color'):
                       if (e.get_attribute('aria-label') or e.get_attribute('title') or '').split(' · ')[0].replace(' (Nicht verfügbar)','')==title:
                           if e.get_attribute('aria-pressed')=='true': return stable()
-                          e.click(); return stable(old)
+                          tap(e); return stable(old)
               raise AssertionError('missing option')
           def check(s,where):
               errs=[]
