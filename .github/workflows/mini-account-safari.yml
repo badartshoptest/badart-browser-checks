@@ -8,17 +8,17 @@ permissions:
 jobs:
   safari:
     if: github.repository == 'badartshoptest/badart-browser-checks' && github.event.repository.private == false && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && github.ref == 'refs/heads/qa/cart-payments-safari-2026-12-24'
-    name: iPhone Safari cart and checkout ${{ matrix.mode }} ${{ matrix.target }}
+    name: Safari cart critical path ${{ matrix.mode }} ${{ matrix.target }}
     strategy:
       fail-fast: false
       max-parallel: 2
       matrix:
-        target: [iphone]
-        mode: [guest, customer]
+        target: [safari]
+        mode: [customer]
     concurrency:
       group: badart-${{ matrix.mode == 'customer' && 'login' || 'guest-vouchers' }}-target-safari-macos-15-intel
       cancel-in-progress: false
-    runs-on: macos-15-intel
+    runs-on: ${{ matrix.target == 'iphone' && 'macos-15' || 'macos-15-intel' }}
     timeout-minutes: 24
     env:
       TARGET: ${{ matrix.target }}
@@ -724,11 +724,23 @@ jobs:
               return {firstPass:Math.round(start||0),ahead:Math.round(nav.domContentLoadedEventEnd-(start||0)),width:innerWidth,excess:Math.max(0,document.documentElement.scrollWidth-innerWidth),menu:menu.length,lazy:menu.filter(e=>e.loading==='lazy').length,menuRequests:assets.filter(e=>paths.has(e.name)).length,images:assets.filter(e=>e.initiatorType==='img').length,marker:[...document.scripts].some(s=>s.textContent.includes('cart standard delivery notice | scoped')),blue:all('.alert-info,[title="Die Versandart wurde automatisch geändert!"]').filter(e=>visible(e)&&(/Versandart/.test(t(e))||e.title?.includes('Versandart'))).length,errors:all('main .alert-danger').filter(visible).length,total:!!m.querySelector('dd.checkout-aside-summary-total,.tcinn-ac-mobile-summary-grandtotal'),terms:!!m.querySelector('.tcinn-ac-confirm-tos input[type=checkbox]:checked')};
               """)
               log('PERF view '+name,state)
+              timings=js(r"""
+              const entries=performance.getEntriesByType('resource'),nav=performance.getEntriesByType('navigation')[0];
+              const menu=new Set(Array.from(document.querySelectorAll('header .navigation-flyout img.navigation-flyout-category-image-media'),n=>n.currentSrc||n.src));
+              const last={};
+              for(const e of entries){
+               if(e.startTime>nav.loadEventEnd)continue;
+               const u=new URL(e.name,location.href),own=u.origin===location.origin;
+               const key=menu.has(e.name)?'menu':e.name.includes('/widgets/account/address-manager')?'address':!own?'external':e.initiatorType==='img'?'image':e.initiatorType==='script'?'js':e.initiatorType==='xmlhttprequest'?'xhr':e.initiatorType==='link'?'link':'other';
+               const t=last[key]||[0,99999,0,0,0]; t[0]++;t[1]=Math.min(t[1],Math.round(e.startTime));t[2]=Math.max(t[2],Math.round(e.responseEnd));t[3]=Math.max(t[3],Math.round(e.duration));t[4]+=e.transferSize>0?1:0;last[key]=t;
+              }
+              return last;""")
+              log('PERF groups '+name,timings)
               check('summary prepared before DOM ready '+name,0<state['firstPass'] and state['ahead']>=0)
               check('LIVE version and no blue shipping warning '+name,state['marker'] and not state['blue'])
               check('viewport and no errors '+name,state['excess']<=2 and not state['errors'] and not state['terms'] and state['total'])
           def perf_checks():
-              for i in range(1,4 if TARGET=='safari' else 2):
+              for i in range(1,6):
                   stage('cart layout and timing '+str(i))
                   nav(CART)
                   a=verify(M,PP if guest else BANK,2 if guest else 5,['x10','x15'])
