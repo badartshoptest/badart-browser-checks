@@ -18,7 +18,7 @@ jobs:
       group: badart-public-shipping-${{ matrix.target }}
       cancel-in-progress: false
     runs-on: macos-15-intel
-    timeout-minutes: 20
+    timeout-minutes: 35
     env:
       TARGET: ${{ matrix.target }}
       CONSENT: necessary
@@ -76,11 +76,26 @@ jobs:
                 }
               }
               XCTAssertTrue(page.waitForExistence(timeout: 30), "Safari web view not ready")
-              sleep(6)
-              let necessary = page.buttons.matching(NSPredicate(format: "label MATCHES[c] %@", "(Nur (technisch )?(notwendige|erforderliche)( Cookies)?( akzeptieren)?|Alle ablehnen|Ablehnen|Reject all|Only necessary cookies)")).firstMatch
-              if necessary.waitForExistence(timeout: 4) && necessary.isHittable { necessary.tap(); sleep(2) }
+              let necessary = safari.buttons["Nur erforderliche Cookies"].firstMatch
+              func handleConsent() -> Bool {
+                if necessary.exists && necessary.isHittable {
+                  print("QA necessary cookies only",necessary.frame)
+                  necessary.tap()
+                  sleep(3)
+                  return true
+                }
+                return false
+              }
+              if necessary.waitForExistence(timeout: 45) {
+                for _ in 0..<4 {
+                  _ = handleConsent()
+                  if !necessary.exists { break }
+                  sleep(2)
+                }
+              }
               let shipping = page.links.matching(NSPredicate(format: "label CONTAINS[c] 'Versandkosten' AND (label CONTAINS[c] 'zzgl' OR label ==[c] 'Versandkosten')")).firstMatch
-              for _ in 0..<8 {
+              for _ in 0..<12 {
+                if handleConsent() { continue }
                 if shipping.exists && shipping.isHittable { break }
                 safari.coordinate(withNormalizedOffset: CGVector(dx: 0.48, dy: 0.73)).press(forDuration: 0.05, thenDragTo: safari.coordinate(withNormalizedOffset: CGVector(dx: 0.48, dy: 0.35)), withVelocity: .slow, thenHoldForDuration: 0.2)
                 sleep(1)
@@ -89,22 +104,35 @@ jobs:
                 print("QA diagnostic", page.links.allElementsBoundByIndex.map{$0.label}.filter{$0.contains("Versand")}.prefix(5),page.buttons.allElementsBoundByIndex.filter{$0.isHittable}.map{$0.label}.prefix(8))
                 XCTFail("No tappable shipping link");return
               }
-              let overview = page.links.matching(NSPredicate(format: "label CONTAINS[c] 'Alle 28 Lieferländer'")).firstMatch
+              let overview = page.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS[c] 'Alle 28 Lieferländer'")).firstMatch
               XCTAssertFalse(overview.exists)
               print("QA tapping",shipping.label,shipping.frame)
               shipping.tap()
-              XCTAssertTrue(overview.waitForExistence(timeout: 32), "Shipping overview did not appear")
+              if !overview.waitForExistence(timeout: 28) {
+                _ = handleConsent()
+                if !overview.exists && shipping.exists && shipping.isHittable {
+                  print("QA retry on identified shipping link",shipping.frame)
+                  shipping.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.5)).tap()
+                }
+              }
+              XCTAssertTrue(overview.waitForExistence(timeout: 26), "Shipping overview did not appear")
+              print("QA PASS shipping opened",overview.label)
               let close = page.buttons.matching(NSPredicate(format: "label IN {'Close','Schließen','Schliessen'}")).firstMatch
-              XCTAssertTrue(close.waitForExistence(timeout: 10), "No modal close control")
-              print("QA PASS Safari product link opened shipping modal",overview.label,close.label)
+              let hadClose=close.waitForExistence(timeout: 15)
+              print("QA modal close visible",hadClose)
+              sleep(2)
               overview.tap()
               let belgium = page.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH[c] 'Belgien'")).firstMatch
               XCTAssertTrue(belgium.waitForExistence(timeout: 15))
               sleep(2)
               belgium.tap()
               let price = page.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS[c] 'Paketversand' AND label CONTAINS[c] 'Belgien'")).firstMatch
-              XCTAssertTrue(price.waitForExistence(timeout: 15))
+              if !price.waitForExistence(timeout: 12) {
+                print("QA expanded labels", page.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS[c] 'Belgien' OR label CONTAINS[c] 'Paketversand'")).allElementsBoundByIndex.prefix(14).map{$0.label})
+              }
+              XCTAssertTrue(price.exists, "No Belgian parcel table after tap")
               print("QA PASS opened Belgium",price.label)
+              XCTAssertTrue(hadClose, "No modal close control")
             }
           }
           SWIFT
@@ -135,6 +163,7 @@ jobs:
         run: |
           cd "$RUNNER_TEMP/ShippingTap"
           set -o pipefail
+          export NSUnbufferedIO=YES
           xcodebuild -project Shipping.xcodeproj -scheme Shipping -destination "platform=iOS Simulator,id=$SIM" -parallel-testing-enabled NO -resultBundlePath Result.xcresult test 2>&1 | tee test.log | grep -E "QA |Test Case|error:|failed|passed|succeeded|Testing started|Testing failed" || {
             tail -25 test.log
             xcrun xcresulttool get test-results tests --path Result.xcresult | tail -100 || true
