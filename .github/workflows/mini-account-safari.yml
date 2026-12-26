@@ -18,7 +18,7 @@ jobs:
     concurrency:
       group: badart-${{ matrix.mode == 'customer' && 'login' || 'guest-vouchers' }}-target-safari-macos-15-intel
       cancel-in-progress: false
-    runs-on: ${{ matrix.target == 'iphone' && 'macos-15' || 'macos-15-intel' }}
+    runs-on: macos-15-intel
     timeout-minutes: 24
     env:
       TARGET: ${{ matrix.target }}
