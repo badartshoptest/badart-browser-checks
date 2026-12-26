@@ -17,7 +17,7 @@ jobs:
     concurrency:
       group: badart-public-shipping-${{ matrix.target }}
       cancel-in-progress: false
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 20
     env:
       TARGET: ${{ matrix.target }}
