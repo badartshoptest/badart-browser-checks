@@ -1,0 +1,201 @@
+name: BADART antoniolupi Farbfächer - Chrome mobil
+on:
+  push:
+    branches: [qa/antoniolupi-farbfaecher-mobil-2026-12-26]
+    paths: [.github/workflows/antoniolupi-farbfaecher-mobile.yml]
+permissions:
+  contents: read
+jobs:
+  mobile:
+    if: github.repository == 'badartshoptest/badart-browser-checks' && github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        width: [320, 375, 390]
+    env:
+      WIDTH: ${{ matrix.width }}
+      PYTHONUTF8: '1'
+    steps:
+      - name: Browser und Abhängigkeit
+        run: |
+          google-chrome --version
+          chromedriver --version
+          python -m pip install --disable-pip-version-check selenium==4.52.0
+      - name: Öffentliche Produktseiten und Lieferpunkte prüfen
+        run: |
+          python -u - <<'PY'
+          import os, re, time, shutil, sys
+          from selenium import webdriver
+          from selenium.webdriver.chrome.service import Service
+          from selenium.webdriver.common.by import By
+          from selenium.webdriver.support.ui import WebDriverWait
+          from selenium.common.exceptions import TimeoutException, WebDriverException, StaleElementReferenceException
+          WIDTH = int(os.environ['WIDTH'])
+          BASE = 'https://www.badart-shop.de/'
+          PAGES = [
+              ('BIVIO1', 'antoniolupi-bivio-toilettenpapierhalter-bivio1-5-mc'),
+              ('BIVIO2', 'antoniolupi-bivio-handtuchstaender-und-toilettenpapierhalter-bivio2-5-mc'),
+              ('BIVIO3', 'antoniolupi-bivio-handtuchstaender-bivio3-6-nm-nero'),
+              ('BIVIOCOMBI1', 'antoniolupi-biviocombi-toilettenpapierhalter-und-buerstenhalter-biviocombi1-5-mc'),
+              ('BIVIOCOMBI2', 'antoniolupi-biviocombi-handtuchstaender-toilettenpapierhalter-und-buerstenhalter-biviocombi2-5-mc'),
+              ('HALO1A', 'antoniolupi-halo-tisch-mit-basis-aus-naturstein-48x24cm-halo1a-5'),
+              ('HALO2A', 'antoniolupi-halo-tisch-mit-basis-aus-naturstein-48x40cm-halo2a-5'),
+              ('HALO3A', 'antoniolupi-halo-handtuchstaender-mit-basis-aus-naturstein-43x16x64cm-halo3a-5'),
+              ('HALO4B', 'antoniolupi-halo-handtuchstaender-mit-ablage-und-basis-aus-naturstein-55x24x80cm-halo4b-5'),
+              ('HALOFP', 'antoniolupi-halo-tuerstopper-mit-basis-aus-naturstein-60x16cm-halofp-5'),
+              ('LEMU1027', 'antoniolupi-letteramuta-wandablage-ohne-ablaufschlitz-lemu1027-5-bianco'),
+              ('LEMU11180', 'antoniolupi-letteramuta-beleuchtete-wandablage-lemu11180-6-nero-3000'),
+              ('LEMUD11127', 'antoniolupi-letteramuta-wandablage-mit-ablaufschlitz-lemud11127-5-bianco'),
+              ('TEKNA211227', 'antoniolupi-tekna-wandablage-mit-unterer-und-oberer-beleuchtung-tekna211227-5'),
+              ('LMMIR172', 'antoniolupi-lmmirror-wandablage-mit-handtuchhalter-lmmir172-dx-5-bianco'),
+          ]
+          FAN = 'lackiert nach antoniolupi Farbkarte'
+          READY = 'sofort verfügbar'
+          opts = webdriver.ChromeOptions()
+          opts.add_argument('--headless=new')
+          opts.add_argument('--no-sandbox')
+          opts.add_argument('--disable-dev-shm-usage')
+          opts.add_argument('--lang=de-DE')
+          opts.page_load_strategy = 'eager'
+          opts.add_experimental_option('mobileEmulation', {'deviceMetrics': {'width': WIDTH, 'height': 780, 'pixelRatio': 3, 'mobile': True, 'touch': True}, 'clientHints': {'platform': 'Android', 'mobile': True}})
+          opts.binary_location = shutil.which('google-chrome')
+          service = Service(shutil.which('chromedriver'))
+          driver = webdriver.Chrome(options=opts, service=service)
+          driver.set_page_load_timeout(35)
+          wait = WebDriverWait(driver, 18, poll_frequency=.35, ignored_exceptions=(StaleElementReferenceException,))
+          SNAP = r"""
+          const gr='rgb(22, 133, 91)';
+          const visible=(c)=>c.visibility!=='hidden'&&c.display!=='none'&&c.opacity!=='0';
+          const rect=e=>{const r=e.getBoundingClientRect();return [r.left,r.right,r.width,r.height]};
+          const h=document.querySelector('h1');
+          const d=[...document.querySelectorAll('.delivery-information')].map(e=>e.innerText.trim()).filter(Boolean);
+          const groups=[...document.querySelectorAll('.ba-colors[role=group]')].map(g=>({name:g.getAttribute('aria-label'),tiles:[...g.querySelectorAll('button.ba-color')].map(e=>{
+            const p=getComputedStyle(e,'::after'), n=e.querySelector('.ba-stock-ready'), c=n&&getComputedStyle(n), i=e.querySelector('img.ba-color-image');
+            const q=getComputedStyle(e);const title=e.getAttribute('aria-label')||e.title;
+            return {title,selected:e.getAttribute('aria-pressed')==='true',disabled:e.disabled||e.getAttribute('aria-disabled')==='true'||e.classList.contains('ba-color-limited')||title.includes('(Nicht verfügbar)'),dot:!!((c&&visible(c)&&c.backgroundColor===gr&&parseFloat(c.width)>0&&parseFloat(c.height)>0)||(visible(p)&&p.content!=='none'&&p.backgroundColor===gr&&parseFloat(p.width)>0&&parseFloat(p.height)>0)),rect:rect(e),visible:visible(q),image:i?{src:i.getAttribute('src'),width:i.naturalWidth,shown:visible(getComputedStyle(i))&&rect(i)[2]>0}:null};
+          })}));
+          return {heading:h?h.innerText:'',delivery:d[0]||'',width:document.documentElement.clientWidth,inner:window.innerWidth,screen:screen.width,touch:navigator.maxTouchPoints,groups};
+          """
+          def snapshot():
+              return driver.execute_script(SNAP)
+          def consent():
+              for e in driver.find_elements(By.CSS_SELECTOR, 'button, input[type=button]'):
+                  try:
+                      t=(e.text or e.get_attribute('value') or '').strip().lower()
+                      if e.is_displayed() and (('notwendig' in t and ('nur' in t or 'technisch' in t)) or t in ('alle ablehnen','ablehnen','nur erforderliche cookies')):
+                          e.click(); return
+                  except StaleElementReferenceException: pass
+          def blocked():
+              t=(driver.title or '').lower()
+              if re.search(r'access denied|forbidden|just a moment|zugriff verweigert|captcha',t):
+                  raise RuntimeError('BLOCKED by storefront response')
+          def stable(old=None):
+              blocked()
+              consent()
+              def ready(_):
+                  s=snapshot()
+                  fans=[t for g in s['groups'] for t in g['tiles'] if FAN in t['title']]
+                  if not s['heading'] or not s['delivery'] or not fans or not all(t['image'] and t['image']['width']>0 for t in fans): return False
+                  if old and s['heading']==old: return False
+                  return s
+              s=wait.until(ready)
+              # The delivery plugin enriches options asynchronously; require a stable state.
+              def sig(s): return (s['heading'],s['delivery'],tuple((t['title'],t['dot'],t['selected']) for g in s['groups'] for t in g['tiles']))
+              previous=sig(s); same=0
+              for _ in range(10):
+                  time.sleep(.45); s=wait.until(ready); current=sig(s)
+                  same=same+1 if current==previous else 0; previous=current
+                  if same>=5: return s
+              raise TimeoutException('Availability state did not settle')
+          def immediate(s): return READY in s['delivery'].lower() and 'nicht sofort' not in s['delivery'].lower()
+          def base_label(t): return t['title'].split(' · ')[0].replace(' (Nicht verfügbar)','')
+          def fan_tiles(s): return [(g['name'],t) for g in s['groups'] for t in g['tiles'] if base_label(t)==FAN]
+          def clicked(group,title):
+              old=snapshot()['heading']
+              for g in driver.find_elements(By.CSS_SELECTOR,'.ba-colors[role=group]'):
+                  if g.get_attribute('aria-label')!=group: continue
+                  for e in g.find_elements(By.CSS_SELECTOR,'button.ba-color'):
+                      if (e.get_attribute('aria-label') or e.get_attribute('title') or '').split(' · ')[0].replace(' (Nicht verfügbar)','')==title:
+                          if e.get_attribute('aria-pressed')=='true': return stable()
+                          e.click(); return stable(old)
+              raise AssertionError('missing option')
+          def check(s,where):
+              errs=[]
+              if s['screen']!=WIDTH or s['touch']<1 or abs(s['width']-WIDTH)>1: errs.append('wrong mobile screen or viewport')
+              fans=fan_tiles(s)
+              if len(fans)!=1: errs.append('fan option count')
+              for _,t in fans:
+                  i=t['image']
+                  if not i or 'antoniolupi-Farbfaecher-400.png' not in i['src'] or i['width']!=400 or not i['shown']: errs.append('fan image not loaded or wrong')
+                  if base_label(t)!=FAN: errs.append('name changed')
+              for g in s['groups']:
+                  for t in g['tiles']:
+                      left,right,w,h=t['rect']
+                      if not t['visible'] or left<-.5 or right>s['width']+.5 or w<32 or h<32: errs.append('tile clipped/small: '+base_label(t))
+                      if t['dot']!=(READY in t['title']): errs.append('dot vs availability label: '+base_label(t))
+                      if t['selected'] and t['dot']!=immediate(s): errs.append('selected dot vs actual delivery: '+base_label(t))
+                      if t['disabled'] and t['dot']: errs.append('disabled option green')
+              # Selected current combination is verified against the independent delivery line.
+              code=s['heading'].rsplit(' - ',1)[-1]
+              dots=[g['name']+':'+base_label(t) for g in s['groups'] for t in g['tiles'] if t['dot']]
+              print(where,code,'|',s['delivery'],'| green:',', '.join(dots) or 'none',flush=True)
+              return errs
+          results=[]
+          try:
+              print('Chrome',driver.capabilities.get('browserVersion'),'mobile CSS width',WIDTH,flush=True)
+              for name,path in PAGES:
+                  errors=[]; counts={'checks':0,'alternate':0,'fan_blocked':False}
+                  def inspect(s,where):
+                      counts['checks']+=1;errors.extend(check(s,name+' '+where));return s
+                  def open_page():
+                      driver.get(BASE+path);return stable()
+                  try:
+                      initial=inspect(open_page(),'START')
+                      # At 375 px, independently check every selectable color/material, including
+                      # options without dots. At both other widths check each ready alternate.
+                      alts=[(g['name'],base_label(t),t['dot']) for g in initial['groups'] for t in g['tiles'] if (WIDTH==375 or t['dot']) and not t['selected'] and not t['disabled'] and base_label(t)!=FAN]
+                      for group,label,expected in alts:
+                          original_others={(g['name'],base_label(t)) for g in initial['groups'] if g['name']!=group for t in g['tiles'] if t['selected']}
+                          target=inspect(clicked(group,label),'ALT')
+                          counts['alternate']+=1
+                          target_others={(g['name'],base_label(t)) for g in target['groups'] if g['name']!=group for t in g['tiles'] if t['selected']}
+                          if target_others!=original_others: errors.append('other selected group changed: '+label)
+                          elif immediate(target)!=expected: errors.append('alternate dot not equal to actual delivery: '+label)
+                          initial=inspect(open_page(),'RESTORE')
+                      fans=fan_tiles(initial)
+                      if len(fans)==1:
+                          group,t=fans[0]
+                          if t['disabled']:
+                              counts['fan_blocked']=True
+                              print(name,'FAN existing unavailable option (image checked)')
+                          elif t['selected']:
+                              print(name,'FAN already selected')
+                          else:
+                              original=next((base_label(x) for g in initial['groups'] if g['name']==group for x in g['tiles'] if x['selected']),None)
+                              fan=inspect(clicked(group,FAN),'FAN')
+                              if not any(t['selected'] for _,t in fan_tiles(fan)): errors.append('fan not selected')
+                              if immediate(fan)!=t['dot']: errors.append('fan dot not equal to actual delivery')
+                              # Return to the original option and compare delivery independently.
+                              if original:
+                                  was_ready=immediate(initial)
+                                  back=inspect(clicked(group,original),'BACK')
+                                  if back['heading']!=initial['heading'] or immediate(back)!=was_ready: errors.append('return selected variant changed')
+                              else: errors.append('original selection missing')
+                      result='PASS' if not errors else 'FAIL'
+                  except RuntimeError as exc:
+                      if str(exc).startswith('BLOCKED'): print(str(exc),flush=True);sys.exit(2)
+                      result='BLOCKED';errors.append(type(exc).__name__)
+                  except (TimeoutException,WebDriverException,AssertionError) as exc:
+                      result='BLOCKED';errors.append(type(exc).__name__)
+                  results.append((name,result,counts,errors))
+                  print('RESULT',WIDTH,name,result,counts,'; '.join(dict.fromkeys(errors)),flush=True)
+              with open(os.environ['GITHUB_STEP_SUMMARY'],'a',encoding='utf-8') as out:
+                  out.write(f'### Mobile Chrome {WIDTH} CSS px: {sum(r[1]=="PASS" for r in results)}/{len(PAGES)} PASS\n\n')
+                  for name,result,counts,errors in results: out.write(f'- {name}: {result}; {counts}; {"; ".join(dict.fromkeys(errors))}\n')
+              if len(results)!=len(PAGES) or any(r[1]!='PASS' for r in results): sys.exit(1)
+          finally:
+              driver.quit()
+          PY
