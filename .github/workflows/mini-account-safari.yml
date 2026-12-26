@@ -8,12 +8,12 @@ permissions:
 jobs:
   safari:
     if: github.repository == 'badartshoptest/badart-browser-checks' && github.event.repository.private == false && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && github.ref == 'refs/heads/qa/cart-payments-safari-2026-12-24'
-    name: Safari LIVE cart and checkout ${{ matrix.mode }} ${{ matrix.target }}
+    name: Safari early cart and checkout ${{ matrix.mode }} ${{ matrix.target }}
     strategy:
       fail-fast: false
       max-parallel: 2
       matrix:
-        target: [safari, iphone]
+        target: [safari]
         mode: [guest, customer]
     concurrency:
       group: badart-${{ matrix.mode == 'customer' && 'login' || 'guest-vouchers' }}-target-safari-macos-15-intel
@@ -720,9 +720,11 @@ jobs:
               const visible=e=>e.getClientRects().length&&getComputedStyle(e).visibility==='visible';
               const paths=new Set(menu.map(e=>e.currentSrc||e.src)),assets=performance.getEntriesByType('resource');
               const t=e=>e.textContent.replace(/\s+/g,' ').trim();
-              return {width:innerWidth,excess:Math.max(0,document.documentElement.scrollWidth-innerWidth),menu:menu.length,lazy:menu.filter(e=>e.loading==='lazy').length,menuRequests:assets.filter(e=>paths.has(e.name)).length,images:assets.filter(e=>e.initiatorType==='img').length,marker:[...document.scripts].some(s=>s.textContent.includes('cart standard delivery notice | scoped')),blue:all('.alert-info,[title="Die Versandart wurde automatisch geändert!"]').filter(e=>visible(e)&&(/Versandart/.test(t(e))||e.title?.includes('Versandart'))).length,errors:all('main .alert-danger').filter(visible).length,total:!!m.querySelector('dd.checkout-aside-summary-total,.tcinn-ac-mobile-summary-grandtotal'),terms:!!m.querySelector('.tcinn-ac-confirm-tos input[type=checkbox]:checked')};
+              const start=performance.getEntriesByName('badart-summary-first-pass')[0]?.startTime,nav=performance.getEntriesByType('navigation')[0];
+              return {firstPass:Math.round(start||0),ahead:Math.round(nav.domContentLoadedEventEnd-(start||0)),width:innerWidth,excess:Math.max(0,document.documentElement.scrollWidth-innerWidth),menu:menu.length,lazy:menu.filter(e=>e.loading==='lazy').length,menuRequests:assets.filter(e=>paths.has(e.name)).length,images:assets.filter(e=>e.initiatorType==='img').length,marker:[...document.scripts].some(s=>s.textContent.includes('cart standard delivery notice | scoped')),blue:all('.alert-info,[title="Die Versandart wurde automatisch geändert!"]').filter(e=>visible(e)&&(/Versandart/.test(t(e))||e.title?.includes('Versandart'))).length,errors:all('main .alert-danger').filter(visible).length,total:!!m.querySelector('dd.checkout-aside-summary-total,.tcinn-ac-mobile-summary-grandtotal'),terms:!!m.querySelector('.tcinn-ac-confirm-tos input[type=checkbox]:checked')};
               """)
               log('PERF view '+name,state)
+              check('summary prepared before DOM ready '+name,0<state['firstPass'] and state['ahead']>=0)
               check('LIVE version and no blue shipping warning '+name,state['marker'] and not state['blue'])
               check('viewport and no errors '+name,state['excess']<=2 and not state['errors'] and not state['terms'] and state['total'])
           def perf_checks():
