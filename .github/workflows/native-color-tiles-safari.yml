@@ -40,7 +40,7 @@ jobs:
         if: matrix.target == 'iphone'
         timeout-minutes: 9
         run: python mobile_setup.py
-      - name: Measure public product pages only
+      - name: Check native variants and delivery, measure product pages, guest cart
         run: |
           python -u - <<'PY'
           import os, json, statistics, time
@@ -96,7 +96,8 @@ jobs:
               # Gate the broad measurement on the two reported functional regressions.
               PREFLIGHT = [
                   ('Missoni 2452809','missoni-giacomo-gaestetuch-set-grau-32-30-30-cm-1g3sp9990432'),
-                  ('antoniolupi BIVIO3','antoniolupi-bivio-handtuchstaender-bivio3-6-mc-nero')]
+                  ('antoniolupi BIVIO3','antoniolupi-bivio-handtuchstaender-bivio3-6-mc-nero'),
+                  ('CEA 1134239','cea-mil-109-kaltwasserventil-hoehe-115mm-kupfer-satiniert-mil109ps')]
               def ready_check():
                   return d.execute_script(r"""
                     const q=(s,r=document)=>[...r.querySelectorAll(s)];
@@ -116,11 +117,15 @@ jobs:
                       if(got)actual.push({option,id:r.value});
                       if(want!==got)mismatches.push(option);
                     }
-                    const m=document.querySelector('.ba-native-missoni-photos[data-ba-count="7"]');
+                    const sku=norm(document.querySelector('.product-detail-ordernumber')?.innerText);
+                    const m=sku==='2452809'?groups.find(g=>q('label.is-display-media',g).length===7):null;
+                    const indicator=delivery?.querySelector('.delivery-status-indicator');
+                    const irect=indicator?.getBoundingClientRect();
+                    const nativeColors=groups.flatMap(g=>q('label.is-display-color',g)).map(l=>({w:Math.round(l.getBoundingClientRect().width),h:Math.round(l.getBoundingClientRect().height),radius:getComputedStyle(l).borderTopLeftRadius,backgroundImage:getComputedStyle(l).backgroundImage}));
                     const rects=m?q('label.product-detail-configurator-option-label',m).map(e=>e.getBoundingClientRect()):[];
                     const rows=[];for(const b of rects){let row=rows.find(x=>Math.abs(x.y-b.top)<2);if(!row){row={y:b.top,n:0};rows.push(row)}row.n++}
                     const imgs=groups.flatMap(g=>q('img.product-detail-configurator-option-image',g));
-                    return {viewport:innerWidth,docWidth:document.documentElement.clientWidth,screenWidth:screen.width,visualWidth:visualViewport?.width||null,phoneMedia:matchMedia('(max-width:575px)').matches,coarsePointer:matchMedia('(pointer:coarse)').matches,missoniFour:!!m?.classList.contains('ba-native-missoni-four'),grid:m?getComputedStyle(m.querySelector('.product-detail-configurator-options')).gridTemplateColumns:null,sku:norm(document.querySelector('.product-detail-ordernumber')?.innerText),groups:groups.length,options:options.length,expected,actual,mismatches,missoniRows:rows.map(r=>r.n),missoniSizes:rects.map(b=>[Math.round(b.width),Math.round(b.height)]),images:imgs.length,loaded:imgs.filter(i=>i.complete&&i.naturalWidth>0).length,custom:q('button.ba-color,button.ba-ms-tile').length};
+                    return {viewport:innerWidth,docWidth:document.documentElement.clientWidth,screenWidth:screen.width,visualWidth:visualViewport?.width||null,phoneMedia:matchMedia('(max-width:575px)').matches,coarsePointer:matchMedia('(pointer:coarse)').matches,nativeColors,delivery:{present:!!delivery,ready:selectedReady,nativeReady:!!indicator?.classList.contains('bg-success'),nativeDot:!!(irect&&irect.width===10&&irect.height===10),legacy:!!document.getElementById('ba-delivery-126')||q('script[src]').some(x=>x.src.includes('ba-time-126'))},dynamicSwatches:!!document.getElementById('ba-native-swatch-rules'),grid:m?getComputedStyle(m.querySelector('.product-detail-configurator-options')).gridTemplateColumns:null,sku:norm(document.querySelector('.product-detail-ordernumber')?.innerText),groups:groups.length,options:options.length,expected,actual,mismatches,missoniRows:rows.map(r=>r.n),missoniSizes:rects.map(b=>[Math.round(b.width),Math.round(b.height)]),images:imgs.length,loaded:imgs.filter(i=>i.complete&&i.naturalWidth>0).length,custom:q('button.ba-color,button.ba-ms-tile').length};
                   """)
               preflight=[]
               for pname,ppath in PREFLIGHT:
@@ -133,20 +138,36 @@ jobs:
                   print("PREFLIGHT-DIAGNOSTIC",TARGET,pname,json.dumps(r,sort_keys=True),flush=True)
                   assert r['groups']>0 and r['options']>0 and r['custom']==0, ('Native configuration missing',pname,r)
                   assert not r['mismatches'], ('Green availability points differ from live server data',pname,r)
+                  assert not r['dynamicSwatches'] and not r['delivery']['legacy'] and r['delivery']['nativeDot'], ('Legacy redraw or non-native delivery',pname,r)
+                  assert r['delivery']['ready']==r['delivery']['nativeReady'], ('Inconsistent delivery indicator',pname,r)
+                  if pname.startswith('CEA'):
+                      assert r['sku']=='1134239' and len(r['nativeColors'])==5, ('Wrong article or colors',r)
+                      assert all(c['w']==c['h'] and c['w']>=35 and (c['radius'].endswith('%') or float(c['radius'].removesuffix('px'))>=c['w']/2) and c['backgroundImage']=='none' for c in r['nativeColors']), ('Color circles are not native solid circles',r)
                   if pname.startswith('Missoni'):
                       assert r['sku']=='2452809' and len(r['missoniSizes'])==7, ('Wrong article or option count',r)
                       if TARGET=='iphone':
-                          assert r['missoniFour'] and r['missoniRows']==[4,3] and all(x==[46,46] for x in r['missoniSizes']), ('Missoni 4+3 mobile rows or photo size incorrect',r)
+                          assert r['missoniRows']==[4,3] and all(x==[46,46] for x in r['missoniSizes']), ('Missoni 4+3 mobile rows or photo size incorrect',r)
                       elif r['viewport']>=992:
                           assert r['missoniRows']==[7] and all(x==[52,52] for x in r['missoniSizes']), ('Missoni desktop rows or photo size incorrect',r)
                   preflight.append((pname,r))
                   print('PREFLIGHT',TARGET,pname,json.dumps(r,sort_keys=True),flush=True)
               with open(os.environ['GITHUB_STEP_SUMMARY'],'a',encoding='utf-8') as out:
-                  print('### Native stock points and Missoni row preflight: PASS',file=out)
+                  print('### Native round colors, delivery, stock points and Missoni rows: PASS',file=out)
                   print('| Article | Viewport | Rows | Expected / actual green points | Non-selected ready |',file=out)
                   print('|---|---:|---|---:|---:|',file=out)
                   for n,r in preflight:
                       print(f"| {n} | {r['viewport']} | {r['missoniRows'] or '—'} | {len(r['expected'])} / {len(r['actual'])} | {sum(not x['selected'] for x in r['expected'])} |",file=out)
+              # Native labels must navigate to actual variant URLs with newly validated stock.
+              for name,path in (PREFLIGHT[2],PREFLIGHT[0]):
+                  open_product(path)
+                  wait.until(lambda _:ready_check()['groups']>0)
+                  before=ready_check()['sku']
+                  clicked=d.execute_script("""const r=[...document.querySelectorAll('.ba-native-swatch input[type=radio].is-combinable')].find(x=>!x.checked&&!x.disabled&&x.nextElementSibling?.matches('label.product-detail-configurator-option-label'));if(!r)return false;r.nextElementSibling.click();return true;""")
+                  assert clicked, ('No native alternative',name)
+                  wait.until(lambda _:ready_check()['sku'] not in ('',before) and ready_check()['groups']>0)
+                  wait.until(lambda _:not ready_check()['mismatches'])
+                  r=ready_check();print('VARIANT-PASS',TARGET,name,before,r['sku'],len(r['actual']),flush=True)
+                  assert not r['custom'] and not r['delivery']['legacy'] and r['delivery']['nativeDot']
               results={}
               for name,path in PAGES:
                   samples=[]; seen=set()
@@ -168,6 +189,33 @@ jobs:
                   print('|---|---:|---:|---:|---:|---|',file=out)
                   for name,r in results.items():
                       t=r['median_ms']; s=r['samples'][-1]; print(f"| {name} | {t['ttfb']} | {t['domReady']} | {t['load']} | {t['fcp']} | {s['custom']} / {s['nativeMedia']} / {s['nativeColor']} |",file=out)
+              # Isolated fresh guest session: add a single test article, confirm cart, then remove it.
+              # No credentials, registration, checkout submission, or order; payment cannot occur.
+              open_product(PREFLIGHT[0][1]); wait.until(lambda _:ready_check()['groups']>0)
+              cart_added=False
+              try:
+                  clicked=d.execute_script("""const b=document.querySelector('.product-detail-buy form.buy-widget button.btn-buy');if(!b||b.disabled)return false;b.click();return true;""")
+                  assert clicked, 'Native add to cart control unavailable';cart_added=True
+                  wait.until(lambda _:d.execute_script("return !!document.querySelector('.offcanvas-cart .line-item, .offcanvas-cart .cart-item')"))
+                  d.get(BASE+'checkout/cart')
+                  wait.until(lambda _:d.execute_script("return !!document.querySelector('#content-main .line-item, #content-main .cart-item')"))
+                  assert d.execute_script("return /giacomo/i.test(document.querySelector('#content-main').innerText)") , 'Test article missing from cart'
+                  timing=d.execute_script("const n=performance.getEntriesByType('navigation')[0];return n?Math.round(n.loadEventEnd-n.startTime):null")
+                  print('GUEST-CART-PASS',TARGET,'load ms',timing,flush=True)
+                  # Checkout initiation only: guest is sent to login/register; no details entered.
+                  checkout=d.execute_script("""const a=[...document.querySelectorAll('#content-main a[href]')].find(x=>x.getAttribute('href').includes('/checkout/confirm')||x.getAttribute('href').includes('/checkout/register'));return a?.href||null;""")
+                  assert checkout and urlsplit(checkout).hostname=='www.badart-shop.de','Checkout link missing'
+                  d.get(checkout)
+                  wait.until(lambda _:d.execute_script("return !!document.querySelector('#loginMail, #personalMail, #confirmForm, .checkout-confirm')"))
+                  print('GUEST-CHECKOUT-ENTRY-PASS',TARGET,flush=True)
+              finally:
+                  if cart_added:
+                      d.get(BASE+'checkout/cart')
+                      wait.until(lambda _:d.execute_script("return !!document.querySelector('#content-main')"))
+                      removed=d.execute_script("""const f=document.querySelector('#content-main form[action*="/checkout/line-item/delete"],#content-main form[action*="/checkout/line-item/remove"]');const b=f?.querySelector('button');if(!b)return false;b.click();return true;""")
+                      assert removed, 'Guest cart cleanup control missing'
+                      wait.until(lambda _:d.execute_script("return !/giacomo/i.test(document.querySelector('#content-main')?.innerText||'')"))
+                      print('GUEST-CART-CLEANUP-PASS',TARGET,flush=True)
           except Exception as exc:
               print('BLOCKED',type(exc).__name__,technical_error(exc),flush=True);raise SystemExit(2)
           finally: d.quit()
