@@ -1,4 +1,4 @@
-name: BADART LIVE - isolated Trusted Shops and Google Fonts A/B
+name: BADART LIVE - protected JavaScript and AJAX trace
 on:
   push:
     branches: [qa/menu-images-ab-2026-12-27]
@@ -33,7 +33,7 @@ jobs:
           BASE='https://www.badart-shop.de'; CART=BASE+'/checkout/cart'; CHECKOUT=BASE+'/checkout/confirm'
           OWNER='www.badart-shop.de'; TRUST={'widgets.trustedshops.com','customer-data-api.trstd-login.trustedshops.com'}; FONTS={'fonts.googleapis.com','fonts.gstatic.com'}
           MODES=('A','B_trusted','C_fonts')
-          REPS=list(itertools.permutations(MODES))
+          REPS=[('A',)]*3
           USER=os.environ.pop('SHOP_TEST_EMAIL',''); SECRET=os.environ.pop('SHOP_TEST_PASSWORD','')
           assert USER and SECRET and hashlib.sha256(USER.strip().lower().encode()).hexdigest()=='8542057f5b924925fb2f95fd7e125c6a02475d18fb533253af24d85fc5e457f2', 'dedicated QA identity required'
           def log(label,x): print(label,json.dumps(x,ensure_ascii=True,sort_keys=True),flush=True)
@@ -62,10 +62,24 @@ jobs:
                       self.count[family+'_allowed']+=1
                   r.continue_()
               def reset(self): self.count.clear();self.denied.clear()
+          INIT_DIAG=r"""(()=>{
+            if(!/^\/checkout\/(?:cart|confirm)\/?$/.test(location.pathname))return;
+            const round=v=>Math.round(v||0), clean=x=>{try{const u=new URL(String(x),location.href);if(u.origin!==location.origin)return null;return u.pathname.split('/').map(s=>!s?'':/^[A-Za-z0-9._-]{1,100}$/.test(s)&&!/[0-9a-f]{24,}|\d{8,}/i.test(s)?s:'[id]').join('/')}catch{return null}};
+            const trace=()=>String(new Error().stack||'').split('\n').flatMap(line=>{const m=line.match(/https:\/\/www\.badart-shop\.de\/[^\s)]+/);if(!m)return [];const loc=m[0].match(/:(\d+):(\d+)$/),p=clean(loc?m[0].slice(0,loc.index):m[0]);const fn=line.split('@')[0].trim();return p?[{file:p,line:loc?Number(loc[1]):null,col:loc?Number(loc[2]):null,fn:/^[\w.$<>\[\] -]{1,70}$/.test(fn)?fn:null}]:[]}).slice(0,6);
+            const arr=[],long=[],gaps=[],W=new WeakMap(),norm=x=>/^(GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS)$/i.test(String(x))?String(x).toUpperCase():'OTHER';
+            const op=XMLHttpRequest.prototype.open,sd=XMLHttpRequest.prototype.send,ft=window.fetch;
+            XMLHttpRequest.prototype.open=function(method,url,...rest){const r=Reflect.apply(op,this,[method,url,...rest]);const p=clean(url);if(p)W.set(this,{kind:'xhr',method:norm(method),path:p,open:round(performance.now()),stack:trace()});else W.delete(this);return r};
+            XMLHttpRequest.prototype.send=function(...args){const d=W.get(this);if(d&&arr.length<120){d.start=round(performance.now());arr.push(d);this.addEventListener('loadend',()=>{d.end=round(performance.now());d.status=this.status},{once:true})}return Reflect.apply(sd,this,args)};
+            if(ft)window.fetch=function(input,init){const p=clean(typeof input==='string'||input instanceof URL?input:input?.url),d=p&&arr.length<120?{kind:'fetch',method:norm(init?.method||input?.method||'GET'),path:p,start:round(performance.now()),stack:trace()}:null;const r=Reflect.apply(ft,this,arguments);if(d){arr.push(d);r.then(x=>{d.end=round(performance.now());d.status=x.status},()=>{d.end=round(performance.now());d.status=0})}return r};
+            const longSupported=!!window.PerformanceObserver?.supportedEntryTypes?.includes('longtask');if(longSupported)try{new PerformanceObserver(l=>l.getEntries().forEach(x=>long.push([round(x.startTime),round(x.duration)]))).observe({type:'longtask',buffered:true})}catch{}
+            let previous=performance.now();const tick=setInterval(()=>{const t=performance.now(),gap=t-previous;if(gap>85&&gaps.length<100)gaps.push([round(previous),round(t),round(gap)]);previous=t;if(t>15000)clearInterval(tick)},25);
+            window.__baDiag={arr,long,gaps,longSupported,clean};
+          })()"""
           def make_context(browser,dev,guard,state=None):
               options=dict(dev);options.pop('default_browser_type',None)
               if state: options['storage_state']=state
               ctx=browser.new_context(**options,service_workers='block')
+              if not guard.login: ctx.add_init_script(INIT_DIAG)
               ctx.route('**/*',guard.handler)
               return ctx
           def path(pg): return urlsplit(pg.url).path.rstrip('/') or '/'
@@ -111,6 +125,7 @@ jobs:
               return {k:v for k,v in b.items() if k not in ('busy','terms')}
           CK=r"""()=>{const m=document.querySelector('main');if(!m)return null;const val=e=>{const x=e?.textContent?.match(/([\d.]+),(\d{2})\s*€/);return x?Number(x[1].replace(/\./g,'')+x[2]):null};const totals=[...m.querySelectorAll('dd.checkout-aside-summary-total,.tcinn-ac-mobile-summary-grandtotal')].map(val).filter(x=>x!==null);return {totals,terms:!!m.querySelector('.tcinn-ac-confirm-tos input[type=checkbox]:checked'),order:!![...m.querySelectorAll('button')].find(x=>/zahlungspflichtig bestellen/i.test(x.innerText))}}"""
           METRICS=r"""()=>{const n=performance.getEntriesByType('navigation')[0],r=performance.getEntriesByType('resource');const round=x=>Number.isFinite(x)?Math.round(x):null;const menu=[...document.querySelectorAll('header .navigation-flyout img.navigation-flyout-category-image-media')];const paths=new Set(menu.map(e=>e.currentSrc||e.src));const t=performance.getEntriesByName('badart-summary-first-pass')[0]?.startTime;const classify=e=>{try{const u=new URL(e.name,location.href);return ['widgets.trustedshops.com','customer-data-api.trstd-login.trustedshops.com'].includes(u.hostname)?'trusted':['fonts.googleapis.com','fonts.gstatic.com'].includes(u.hostname)?'fonts':null}catch{return null}};const ext=r.filter(e=>classify(e)).map(e=>({group:classify(e),type:e.initiatorType,end:round(e.responseEnd),beforeLoad:e.responseEnd<=n.loadEventEnd+2}));return {load:round(n.loadEventEnd),ttfb:round(n.responseStart),fcp:round(performance.getEntriesByName('first-contentful-paint')[0]?.startTime),interactive:round(n.domInteractive),dom:round(n.domContentLoadedEventEnd),summary:round(t),resources:r.length,menu:menu.length,menuRequests:r.filter(e=>paths.has(e.name)).length,external:ext,viewport:innerWidth,images:r.filter(e=>e.initiatorType==='img').length}}"""
+          DIAG=r"""()=>{const d=window.__baDiag;if(!d)return null;const t=performance.getEntriesByType('resource'),n=performance.getEntriesByType('navigation')[0],r=x=>Math.round(x||0);const res=t.flatMap(e=>{const p=d.clean(e.name);return p&&['script','xmlhttprequest','fetch'].includes(e.initiatorType)?[{path:p,kind:e.initiatorType,start:r(e.startTime),end:r(e.responseEnd),duration:r(e.duration),transfer:e.transferSize,status:e.responseStatus||null}]:[]});const flags=['ajax-shipping-country-id','badart-summary-first-pass','address-manager','MutationObserver','setTimeout','badart-payment-choice'];const scripts=[...document.scripts].map((s,i)=>s.src?{i,src:d.clean(s.src),async:s.async,defer:s.defer,type:s.type||'classic'}:{i,inline:true,length:s.textContent.length,flags:flags.filter(f=>s.textContent.includes(f))}).filter(s=>s.src||s.flags?.length);return {calls:d.arr,resources:res,scriptTags:scripts,gaps:d.gaps,long:d.long,longSupported:d.longSupported,load:r(n.loadEventEnd)}}"""
           def measure(pg,guard,url,view,mode,rep,profile,fixture):
               guard.reset();goto(pg,url,'/checkout/'+('cart' if view=='cart' else 'confirm'))
               pg.wait_for_timeout(650)
@@ -125,7 +140,7 @@ jobs:
               rec={'mode':mode,'rep':rep,'profile':profile,'view':view,'metrics':m,'requests':dict(guard.count),'denied':dict(guard.denied)}
               if mode=='B_trusted':require(not guard.count['trusted_allowed'],'trusted request escaped block')
               if mode=='C_fonts':require(not guard.count['fonts_allowed'],'font request escaped block')
-              log('AB_SAMPLE',rec);return rec
+              trace=pg.evaluate(DIAG);require(trace is not None,'diagnostic not installed');log('DIAGNOSTIC',{'profile':profile,'view':view,'rep':rep,'trace':trace});log('AB_SAMPLE',rec);return rec
           def median(x): return round(statistics.median(x),1) if x else None
           def summary(records,profile,view,test):
               a={x['rep']:x for x in records if x['view']==view and x['mode']=='A'};b={x['rep']:x for x in records if x['view']==view and x['mode']==test}
@@ -153,13 +168,12 @@ jobs:
                                       p=ctx.new_page();records.append(measure(p,g,CART,'cart',mode,rep,profile,fixture));records.append(measure(p,g,CHECKOUT,'checkout',mode,rep,profile,fixture))
                                   finally: ctx.close()
                                   time.sleep(.45)
-                          for view in ('cart','checkout'):
-                              for t in ('B_trusted','C_fonts'):summary(records,profile,view,t)
+                          require(len(records)==6,'incomplete trace samples')
                       finally:
                           g=Guard('A');c=make_context(browser,dev,g,state)
                           try:
                               p=c.new_page();goto(p,CART,'/checkout/cart');require(basket(p)==fixture,'final basket changed');log('BASKET_UNCHANGED',{'profile':profile,'items':5,'payment':True,'discounts':True,'totals':True})
                           finally: c.close()
-                  log('AB_PASS',{'profiles':2,'pairedRoundsPerProfile':6,'modes':3,'views':2,'orderSubmitted':False})
+                  log('AB_PASS',{'profiles':2,'pairedRoundsPerProfile':3,'modes':1,'views':2,'orderSubmitted':False})
               finally: browser.close()
           PY
