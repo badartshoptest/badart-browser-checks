@@ -98,7 +98,7 @@ jobs:
                   ('Missoni 2452809','missoni-giacomo-gaestetuch-set-grau-32-30-30-cm-1g3sp9990432'),
                   ('antoniolupi BIVIO3','antoniolupi-bivio-handtuchstaender-bivio3-6-mc-nero')]
               def ready_check():
-                  return d.execute_script("""
+                  return d.execute_script(r"""
                     const q=(s,r=document)=>[...r.querySelectorAll(s)];
                     const norm=s=>(s||'').trim();
                     const available=new Set(norm(document.getElementById('ba-available-options')?.getAttribute('data-ready')).split(/\s+/).filter(Boolean));
@@ -120,7 +120,7 @@ jobs:
                     const rects=m?q('label.product-detail-configurator-option-label',m).map(e=>e.getBoundingClientRect()):[];
                     const rows=[];for(const b of rects){let row=rows.find(x=>Math.abs(x.y-b.top)<2);if(!row){row={y:b.top,n:0};rows.push(row)}row.n++}
                     const imgs=groups.flatMap(g=>q('img.product-detail-configurator-option-image',g));
-                    return {viewport:innerWidth,sku:norm(document.querySelector('.product-detail-ordernumber')?.innerText),groups:groups.length,options:options.length,expected,actual,mismatches,missoniRows:rows.map(r=>r.n),missoniSizes:rects.map(b=>[Math.round(b.width),Math.round(b.height)]),images:imgs.length,loaded:imgs.filter(i=>i.complete&&i.naturalWidth>0).length,custom:q('button.ba-color,button.ba-ms-tile').length};
+                    return {viewport:innerWidth,docWidth:document.documentElement.clientWidth,screenWidth:screen.width,visualWidth:visualViewport?.width||null,phoneMedia:matchMedia('(max-width:575px)').matches,coarsePointer:matchMedia('(pointer:coarse)').matches,missoniFour:!!m?.classList.contains('ba-native-missoni-four'),grid:m?getComputedStyle(m.querySelector('.product-detail-configurator-options')).gridTemplateColumns:null,sku:norm(document.querySelector('.product-detail-ordernumber')?.innerText),groups:groups.length,options:options.length,expected,actual,mismatches,missoniRows:rows.map(r=>r.n),missoniSizes:rects.map(b=>[Math.round(b.width),Math.round(b.height)]),images:imgs.length,loaded:imgs.filter(i=>i.complete&&i.naturalWidth>0).length,custom:q('button.ba-color,button.ba-ms-tile').length};
                   """)
               preflight=[]
               for pname,ppath in PREFLIGHT:
@@ -130,12 +130,13 @@ jobs:
                   wait.until(lambda _:d.execute_script("return !!document.querySelector('.ba-native-swatch')"))
                   wait.until(lambda _:ready_check()['images']==ready_check()['loaded'])
                   r=ready_check()
+                  print("PREFLIGHT-DIAGNOSTIC",TARGET,pname,json.dumps(r,sort_keys=True),flush=True)
                   assert r['groups']>0 and r['options']>0 and r['custom']==0, ('Native configuration missing',pname,r)
                   assert not r['mismatches'], ('Green availability points differ from live server data',pname,r)
                   if pname.startswith('Missoni'):
                       assert r['sku']=='2452809' and len(r['missoniSizes'])==7, ('Wrong article or option count',r)
                       if TARGET=='iphone':
-                          assert r['viewport']<=418 and r['missoniRows']==[4,3] and all(x==[46,46] for x in r['missoniSizes']), ('Missoni 4+3 mobile rows or photo size incorrect',r)
+                          assert r['missoniFour'] and r['missoniRows']==[4,3] and all(x==[46,46] for x in r['missoniSizes']), ('Missoni 4+3 mobile rows or photo size incorrect',r)
                       elif r['viewport']>=992:
                           assert r['missoniRows']==[7] and all(x==[52,52] for x in r['missoniSizes']), ('Missoni desktop rows or photo size incorrect',r)
                   preflight.append((pname,r))
