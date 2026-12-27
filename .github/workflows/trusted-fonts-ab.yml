@@ -1,0 +1,165 @@
+name: BADART LIVE - isolated Trusted Shops and Google Fonts A/B
+on:
+  push:
+    branches: [qa/menu-images-ab-2026-12-27]
+    paths: [.github/workflows/trusted-fonts-ab.yml]
+permissions:
+  contents: read
+concurrency:
+  group: badart-login-target-safari-macos-15-intel
+  cancel-in-progress: false
+jobs:
+  compare:
+    if: github.repository == 'badartshoptest/badart-browser-checks' && github.event.repository.private == false && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && github.ref == 'refs/heads/qa/menu-images-ab-2026-12-27'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    env:
+      PYTHONUNBUFFERED: 1
+    steps:
+      - name: Install pinned WebKit QA browser
+        run: |
+          python -m pip install --disable-pip-version-check playwright==1.56.0
+          python -m playwright install --with-deps webkit
+      - name: Paired read-only signed cart and checkout measurements
+        env:
+          SHOP_TEST_EMAIL: ${{ secrets.SHOP_TEST_EMAIL }}
+          SHOP_TEST_PASSWORD: ${{ secrets.SHOP_TEST_PASSWORD }}
+        run: |
+          python -u - <<'PY'
+          import os, re, json, statistics, hashlib, time, itertools
+          from collections import Counter
+          from urllib.parse import urlsplit
+          from playwright.sync_api import sync_playwright
+          BASE='https://www.badart-shop.de'; CART=BASE+'/checkout/cart'; CHECKOUT=BASE+'/checkout/confirm'
+          OWNER='www.badart-shop.de'; TRUST={'widgets.trustedshops.com','customer-data-api.trstd-login.trustedshops.com'}; FONTS={'fonts.googleapis.com','fonts.gstatic.com'}
+          MODES=('A','B_trusted','C_fonts')
+          REPS=list(itertools.permutations(MODES))
+          USER=os.environ.pop('SHOP_TEST_EMAIL',''); SECRET=os.environ.pop('SHOP_TEST_PASSWORD','')
+          assert USER and SECRET and hashlib.sha256(USER.strip().lower().encode()).hexdigest()=='8542057f5b924925fb2f95fd7e125c6a02475d18fb533253af24d85fc5e457f2', 'dedicated QA identity required'
+          def log(label,x): print(label,json.dumps(x,ensure_ascii=True,sort_keys=True),flush=True)
+          def require(x,reason):
+              if not x: raise RuntimeError(reason)
+          def same_shop(u): return u.scheme=='https' and u.hostname==OWNER and u.netloc==OWNER
+          def cleanpath(path):
+              return '/'.join(x if re.fullmatch(r'[A-Za-z._-]{1,36}',x) else '[id]' for x in path.split('/') if x)[:100]
+          class Guard:
+              def __init__(self,mode,login=False):
+                  self.mode=mode;self.login=login;self.count=Counter();self.denied=Counter()
+              def handler(self,r):
+                  q=r.request;u=urlsplit(q.url);host=u.hostname or '';path=u.path.rstrip('/') or '/';own=same_shop(u)
+                  family='trusted' if host in TRUST else 'fonts' if host in FONTS else 'other'
+                  if own and (re.search(r'^/checkout/(?:order|finish|line-item|cart/line-item|cart/add|cart/remove|cart/delete|configure)(?:/|$)',path) or re.search(r'^/store-api/checkout/(?:order|cart)(?:/|$)',path)):
+                      self.denied['forbidden_checkout_route']+=1;r.abort('blockedbyclient');return
+                  if q.is_navigation_request() and q.resource_type=='document' and q.frame.parent_frame is None:
+                      if not own or path not in ('/account/login','/account','/checkout/cart','/checkout/confirm'):
+                          self.denied['unexpected_navigation']+=1;r.abort('blockedbyclient');return
+                  if q.method not in ('GET','HEAD'):
+                      if not (self.login and own and path=='/account/login' and q.method=='POST' and q.is_navigation_request()):
+                          self.denied[('shop:' if own else 'external:')+q.method+(':'+cleanpath(path) if own else '')]+=1;r.abort('blockedbyclient');return
+                  if family!='other':
+                      if (self.mode=='B_trusted' and family=='trusted') or (self.mode=='C_fonts' and family=='fonts'):
+                          self.count[family+'_blocked']+=1;r.abort('blockedbyclient');return
+                      self.count[family+'_allowed']+=1
+                  r.continue_()
+              def reset(self): self.count.clear();self.denied.clear()
+          def make_context(browser,dev,guard,state=None):
+              options=dict(dev);options.pop('default_browser_type',None)
+              if state: options['storage_state']=state
+              ctx=browser.new_context(**options,service_workers='block')
+              ctx.route('**/*',guard.handler)
+              return ctx
+          def path(pg): return urlsplit(pg.url).path.rstrip('/') or '/'
+          def goto(pg,url,expected):
+              r=pg.goto(url,wait_until='load',timeout=65000)
+              require(r and r.status==200 and same_shop(urlsplit(pg.url)) and path(pg)==expected,'navigation failed or redirected')
+              pg.wait_for_function("document.readyState==='complete' && performance.getEntriesByType('navigation')[0]?.loadEventEnd>0 && !!document.querySelector('main')",timeout=15000)
+          def consent(pg):
+              pat=re.compile(r'^\s*(Nur erforderliche(?: Cookies)?|Nur notwendige(?: Cookies)?|Nur technisch notwendige(?: Cookies)?|Ablehnen|Alle ablehnen)\s*$',re.I)
+              choices=pg.locator('button, a.btn').filter(has_text=pat)
+              def click_visible():
+                  for c in choices.all():
+                      if c.is_visible(): c.click(timeout=5000);return True
+                  return False
+              if click_visible(): return
+              setting=pg.get_by_text('Datenschutzeinstellungen',exact=True)
+              for c in setting.all():
+                  if c.is_visible(): c.click(timeout=5000);pg.wait_for_timeout(300);require(click_visible(),'necessary consent unavailable');return
+              require(False,'fresh session: no necessary-cookie control')
+          def login(browser,dev):
+              guard=Guard('A',True);ctx=make_context(browser,dev,guard)
+              try:
+                  pg=ctx.new_page();goto(pg,BASE+'/account/login','/account/login');consent(pg)
+                  require(same_shop(urlsplit(pg.url)) and path(pg)=='/account/login','login origin')
+                  mail=pg.locator('#loginMail');pwd=pg.locator('#loginPassword')
+                  mail.wait_for(state='visible',timeout=10000);pwd.wait_for(state='visible',timeout=10000)
+                  proof="""()=>{const m=document.querySelector('#loginMail'),p=document.querySelector('#loginPassword'),f=m?.form,b=f?.querySelector('button[type=submit]');return !!(window===window.top&&location.origin==='https://www.badart-shop.de'&&location.pathname.replace(/\\/$/,'')==='/account/login'&&m&&p&&p.type==='password'&&p.form===f&&f.method==='post'&&new URL(f.action).origin===location.origin&&['/account/login','/account/login/'].includes(new URL(f.action).pathname)&&b&&!b.hasAttribute('formaction')&&!b.hasAttribute('formtarget'))}"""
+                  require(pg.evaluate(proof),'exact login form required');mail.fill(USER);require(pg.evaluate(proof),'form changed');pwd.fill(SECRET);require(pg.evaluate(proof),'form changed')
+                  with pg.expect_navigation(wait_until='load',timeout=60000):
+                      pg.locator('form').filter(has=mail).locator('button[type=submit]').click(timeout=10000)
+                  guard.login=False
+                  require(same_shop(urlsplit(pg.url)) and path(pg) in ('/account','/checkout/confirm'),'test account not authenticated; no retry')
+                  require(pg.evaluate("()=>!!document.querySelector('a[href*=\"/account/logout\"]') || /BADART\\s+Testkunde/i.test(document.body.innerText)"),'no protected account evidence')
+                  log('LOGIN_PASS',{'necessaryConsent':True,'accountProof':True})
+                  return ctx.storage_state()
+              finally: ctx.close()
+          SNAP=r"""()=>{const main=document.querySelector('main'),t=e=>e?.textContent?.trim().replace(/\s+/g,' ')||'',price=e=>{const m=t(e).match(/([\d.]+),(\d{2})\s*€/);return m?Number(m[1].replace(/\./g,'')+m[2]):null};if(!main)return null;const terms=[...main.querySelectorAll('.checkout-aside-summary-list dt')];const ship=terms.find(e=>t(e).startsWith('Versandkosten'))?.nextElementSibling;const rows=[...main.querySelectorAll('.line-item-product.is-default')];const items=rows.map(e=>{const i=e.querySelector('input[name=quantity]');const id=[e.querySelector('.line-item-remove-button')?.form?.action,i?.form?.action].map(x=>x?.split('/').pop()).find(x=>x&&/^[a-f0-9]{32}$/.test(x))||'';return {id,q:Number(i?.defaultValue),amt:price(e.querySelector('.line-item-total-price-value')),known:/FROST|Scaletta|Missoni|Gessi/i.test(e.innerText)}});const discounts=[...main.querySelectorAll('.line-item-promotion')].map(e=>[t(e.querySelector('.line-item-label')),price(e.querySelector('.line-item-total-price-value'))]).sort();const pay=main.querySelector('select[id^=badart-payment-choice-]');return {items:items.sort((a,b)=>a.id.localeCompare(b.id)),discounts,total:price(main.querySelector('dd.checkout-aside-summary-total')),ship:price(ship),pay:t(pay?.selectedOptions?.[0]),busy:!!main.querySelector('.line-item-product input[name=quantity]:disabled, .line-item-product [aria-busy=true], [data-badart-payment-choice][aria-busy=true]'),terms:!!main.querySelector('.tcinn-ac-confirm-tos input[type=checkbox]:checked')} }"""
+          def basket(pg):
+              require(path(pg)=='/checkout/cart','basket path')
+              pg.wait_for_function("!!document.querySelector('main dd.checkout-aside-summary-total') && !!document.querySelector('main select[id^=badart-payment-choice-]')",timeout=20000)
+              b=pg.evaluate(SNAP)
+              require(b and len(b['items'])==5 and all(x['id'] and x['q']==1 and x['known'] and x['amt'] is not None for x in b['items']) and len({x['id'] for x in b['items']})==5 and b['total']==702225 and b['ship']==0 and b['pay']=='Banküberweisung -3%' and len(b['discounts'])==4 and not b['terms'],'five-item original QA fixture unavailable; no changes made')
+              return {k:v for k,v in b.items() if k not in ('busy','terms')}
+          CK=r"""()=>{const m=document.querySelector('main');if(!m)return null;const val=e=>{const x=e?.textContent?.match(/([\d.]+),(\d{2})\s*€/);return x?Number(x[1].replace(/\./g,'')+x[2]):null};const totals=[...m.querySelectorAll('dd.checkout-aside-summary-total,.tcinn-ac-mobile-summary-grandtotal')].map(val).filter(x=>x!==null);return {totals,terms:!!m.querySelector('.tcinn-ac-confirm-tos input[type=checkbox]:checked'),order:!![...m.querySelectorAll('button')].find(x=>/zahlungspflichtig bestellen/i.test(x.innerText))}}"""
+          METRICS=r"""()=>{const n=performance.getEntriesByType('navigation')[0],r=performance.getEntriesByType('resource');const round=x=>Number.isFinite(x)?Math.round(x):null;const menu=[...document.querySelectorAll('header .navigation-flyout img.navigation-flyout-category-image-media')];const paths=new Set(menu.map(e=>e.currentSrc||e.src));const t=performance.getEntriesByName('badart-summary-first-pass')[0]?.startTime;const classify=e=>{try{const u=new URL(e.name,location.href);return ['widgets.trustedshops.com','customer-data-api.trstd-login.trustedshops.com'].includes(u.hostname)?'trusted':['fonts.googleapis.com','fonts.gstatic.com'].includes(u.hostname)?'fonts':null}catch{return null}};const ext=r.filter(e=>classify(e)).map(e=>({group:classify(e),type:e.initiatorType,end:round(e.responseEnd),beforeLoad:e.responseEnd<=n.loadEventEnd+2}));return {load:round(n.loadEventEnd),ttfb:round(n.responseStart),fcp:round(performance.getEntriesByName('first-contentful-paint')[0]?.startTime),interactive:round(n.domInteractive),dom:round(n.domContentLoadedEventEnd),summary:round(t),resources:r.length,menu:menu.length,menuRequests:r.filter(e=>paths.has(e.name)).length,external:ext,viewport:innerWidth,images:r.filter(e=>e.initiatorType==='img').length}}"""
+          def measure(pg,guard,url,view,mode,rep,profile,fixture):
+              guard.reset();goto(pg,url,'/checkout/'+('cart' if view=='cart' else 'confirm'))
+              pg.wait_for_timeout(650)
+              m=pg.evaluate(METRICS)
+              require(m['load']>0 and m['ttfb']>0 and m['menuRequests']==0,'invalid navigation or eager menu requests')
+              if view=='cart':
+                  b=basket(pg);require(b==fixture,'basket changed; stop test')
+              else:
+                  pg.wait_for_function("!!document.querySelector('main dd.checkout-aside-summary-total,main .tcinn-ac-mobile-summary-grandtotal')",timeout=20000)
+                  c=pg.evaluate(CK);require(c and fixture['total'] in c['totals'] and not c['terms'] and c['order'],'checkout total or protection invalid')
+              require(not guard.denied.get('forbidden_checkout_route') and not guard.denied.get('unexpected_navigation'),'forbidden checkout route or navigation attempted')
+              rec={'mode':mode,'rep':rep,'profile':profile,'view':view,'metrics':m,'requests':dict(guard.count),'denied':dict(guard.denied)}
+              if mode=='B_trusted':require(not guard.count['trusted_allowed'],'trusted request escaped block')
+              if mode=='C_fonts':require(not guard.count['fonts_allowed'],'font request escaped block')
+              log('AB_SAMPLE',rec);return rec
+          def median(x): return round(statistics.median(x),1) if x else None
+          def summary(records,profile,view,test):
+              a={x['rep']:x for x in records if x['view']==view and x['mode']=='A'};b={x['rep']:x for x in records if x['view']==view and x['mode']==test}
+              require(set(a)==set(b)==set(range(1,7)),'incomplete pairing')
+              M={}
+              for k in ('load','ttfb','fcp','interactive','dom','summary'):
+                  pairs=[(a[i]['metrics'][k],b[i]['metrics'][k]) for i in sorted(a) if a[i]['metrics'][k] is not None and b[i]['metrics'][k] is not None];deltas=[x-y for x,y in pairs]
+                  M[k]={'A':median([x for x,y in pairs]),'B':median([y for x,y in pairs]),'pairedSaving':median(deltas),'deltas':deltas}
+              family='trusted' if test=='B_trusted' else 'fonts';countsA=[a[i]['requests'].get(family+'_allowed',0) for i in sorted(a)];countsB=[b[i]['requests'].get(family+'_blocked',0) for i in sorted(b)];require(sum(countsA)>0 or sum(countsB)==0,'baseline exposure inconsistent')
+              log('AB_RESULT',{'profile':profile,'view':view,'test':test,'pairs':6,'baselineRequests':countsA,'blockedRequests':countsB,'metrics':M})
+          with sync_playwright() as pw:
+              browser=pw.webkit.launch(headless=True)
+              try:
+                  for profile,device in [('iPhone-WebKit','iPhone 13'),('Desktop-WebKit','Desktop Safari')]:
+                      dev=dict(pw.devices[device]);state=login(browser,dev);verify=Guard('A');c=make_context(browser,dev,verify,state)
+                      try:
+                          pg=c.new_page();goto(pg,CART,'/checkout/cart');fixture=basket(pg);log('FIXTURE_PASS',{'profile':profile,'items':len(fixture['items']),'historicTotalMatched':True,'paymentMatched':True,'discounts':len(fixture['discounts'])})
+                      finally: c.close()
+                      records=[]
+                      try:
+                          for rep,order in enumerate(REPS,1):
+                              for mode in order:
+                                  g=Guard(mode);ctx=make_context(browser,dev,g,state)
+                                  try:
+                                      p=ctx.new_page();records.append(measure(p,g,CART,'cart',mode,rep,profile,fixture));records.append(measure(p,g,CHECKOUT,'checkout',mode,rep,profile,fixture))
+                                  finally: ctx.close()
+                                  time.sleep(.45)
+                          for view in ('cart','checkout'):
+                              for t in ('B_trusted','C_fonts'):summary(records,profile,view,t)
+                      finally:
+                          g=Guard('A');c=make_context(browser,dev,g,state)
+                          try:
+                              p=c.new_page();goto(p,CART,'/checkout/cart');require(basket(p)==fixture,'final basket changed');log('BASKET_UNCHANGED',{'profile':profile,'items':5,'payment':True,'discounts':True,'totals':True})
+                          finally: c.close()
+                  log('AB_PASS',{'profiles':2,'pairedRoundsPerProfile':6,'modes':3,'views':2,'orderSubmitted':False})
+              finally: browser.close()
+          PY
