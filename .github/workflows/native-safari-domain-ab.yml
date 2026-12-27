@@ -13,7 +13,7 @@ jobs:
       fail-fast: false
       max-parallel: 1
       matrix:
-        target: [iphone, safari]
+        target: [iphone]
         mode: [customer]
     concurrency:
       group: badart-${{ matrix.mode == 'customer' && 'login' || 'guest-vouchers' }}-target-safari-macos-15-intel
@@ -792,7 +792,7 @@ jobs:
           probe_pid=$!
           cleanup() { restore_hosts; kill "$probe_pid" 2>/dev/null || true; }
           trap cleanup EXIT
-          for variant in A B_trusted C_fonts A2; do
+          for variant in C_fonts; do
             restore_hosts
             if [ "$variant" = B_trusted ]; then
               printf '\n127.0.0.1 widgets.trustedshops.com customer-data-api.trstd-login.trustedshops.com\n::1 widgets.trustedshops.com customer-data-api.trstd-login.trustedshops.com\n' | sudo tee -a /etc/hosts >/dev/null
