@@ -1,0 +1,112 @@
+name: BADART menu lazy candidate - read-only validation
+on:
+  push:
+    branches: [qa/menu-images-ab-2026-12-27]
+    paths: [.github/workflows/menu-images-lazy-validation.yml]
+permissions:
+  contents: read
+jobs:
+  validate:
+    if: github.repository == 'badartshoptest/badart-browser-checks' && github.ref == 'refs/heads/qa/menu-images-ab-2026-12-27'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
+    env:
+      ENGINE: ${{ matrix.engine }}
+      PYTHONUNBUFFERED: 1
+    steps:
+      - name: Install pinned browser
+        run: |
+          python -m pip install --disable-pip-version-check playwright==1.56.0
+          python -m playwright install --with-deps "$ENGINE"
+      - name: Verify native lazy attribute in the browser without shop changes
+        run: |
+          python - <<'PY'
+          import os, json, re
+          from html.parser import HTMLParser
+          from playwright.sync_api import sync_playwright
+          PAGES={
+            'GOCCIA':'https://www.badart-shop.de/gessi-goccia-freies-ablaufventil-fuer-waschbecken-ohne-ueberlauf-anschluss-1-1-4-zoll-kupfer-pvd-01391030',
+            'VITA':'https://www.badart-shop.de/gessi-vita-gessi-multifunktionsspender-mit-digitalem-wahlschalter-und-einhebelmischer-mit-schwenkbarem-auslauf-zu-kombinieren-mit-kuehleinheit-60802-und-oder-heisswassereinheit-60806-warmes-bronze-gebuerstet-pvd-60720726',
+            'QUOOKER':'https://www.badart-shop.de/quooker-pro3-fusion-square-kochendwasserspender-fuer-warmwasseranschluss-edelstahl-3fsrvs'}
+          MENU='header .navigation-flyout img.navigation-flyout-category-image-media'
+          CLASS='navigation-flyout-category-image-media'
+          ENGINE=os.environ['ENGINE']
+          class Tag(HTMLParser):
+            def handle_starttag(self,tag,attrs): self.attrs=dict(attrs)
+          def modify(body):
+            count=0
+            def one(m):
+              nonlocal count
+              p=Tag();p.feed(m.group())
+              a=getattr(p,'attrs',{})
+              if CLASS in a.get('class','').split() and a.get('loading')=='eager' and a.get('fetchpriority')!='high':
+                out,n=re.subn(r'(\bloading\s*=\s*["\x27])eager(["\x27])',r'\1lazy\2',m.group(),count=1,flags=re.I)
+                count+=n
+                return out
+              return m.group()
+            out=re.sub(r'<img\b[^>]*>',one,body,flags=re.I)
+            return out,count
+          def snapshot(page):
+            return page.evaluate('''sel=>{const imgs=[...document.querySelectorAll(sel)], urls=new Set(imgs.map(i=>i.currentSrc||i.src)), resources=performance.getEntriesByType('resource').filter(r=>urls.has(r.name));const visible=imgs.filter(i=>i.getClientRects().length&&i.getBoundingClientRect().width>0&&i.getBoundingClientRect().height>0);return {total:imgs.length,lazy:imgs.filter(i=>i.loading==='lazy').length,requests:resources.length,bytes:resources.reduce((a,r)=>a+r.transferSize,0),visible:visible.length,visibleLoaded:visible.filter(i=>i.complete&&i.naturalWidth>0).length,title:document.querySelector('h1')?.textContent?.trim(),price:document.querySelector('.product-detail-price')?.textContent?.trim(),productLoaded:[...document.querySelectorAll('main img')].some(i=>i.naturalWidth>0&&i.getClientRects().length)} }''',MENU)
+          def check(browser,device,label,url,mode,desktop):
+            ctx=browser.new_context(**device,service_workers='block')
+            pg=ctx.new_page();changes=[];writes=set()
+            def route(r):
+              req=r.request
+              if req.method not in ('GET','HEAD'):
+                writes.add(req.method);r.abort();return
+              if req.is_navigation_request() and req.resource_type=='document' and req.url==url:
+                res=r.fetch(max_redirects=0)
+                if res.status!=200: r.fulfill(response=res);return
+                body=res.text()
+                if mode=='lazy': body,n=modify(body);changes.append(n)
+                hd={k:v for k,v in res.headers.items() if k.lower() not in ('content-encoding','content-length','transfer-encoding')}
+                r.fulfill(status=res.status,headers=hd,body=body)
+              else: r.continue_()
+            ctx.route('**/*',route)
+            try:
+              res=pg.goto(url,wait_until='load',timeout=60000)
+              assert res and res.status==200
+              pg.wait_for_timeout(1200)
+              before=snapshot(pg)
+              assert before['total']==58 and before['title'] and before['price'] and before['productLoaded'], 'incomplete product'
+              if mode=='lazy': assert changes==[58] and before['lazy']==58, 'candidate did not transform exactly 58 target tags'
+              print('LAZY_INITIAL',json.dumps({'engine':ENGINE,'label':label,'mode':mode,'desktop':desktop,'changeCount':changes, 'data':before,'blockedMethods':sorted(writes)}),flush=True)
+              after=None
+              if desktop and mode=='lazy':
+                links=pg.locator('header a, header button').filter(has_text=re.compile(r'^\s*MARKEN\s*$',re.I))
+                for l in links.all():
+                  if l.is_visible():
+                    l.hover(force=True);break
+                else: raise AssertionError('MARKEN trigger not visible')
+                pg.wait_for_function('''sel=>[...document.querySelectorAll(sel)].some(i=>i.getClientRects().length && i.naturalWidth>0 && i.complete)''',arg=MENU,timeout=12000)
+                pg.wait_for_timeout(3500)
+                after=snapshot(pg)
+                print('LAZY_OPEN',json.dumps({'engine':ENGINE,'label':label,'data':after}),flush=True)
+              return before,after
+            finally: ctx.close()
+          def device(pw,name):
+            d=dict(pw.devices[name]);d.pop('default_browser_type',None);return d
+          errors=[]
+          with sync_playwright() as pw:
+            browser=getattr(pw,ENGINE).launch(headless=True)
+            try:
+              mob=device(pw,'iPhone 13' if ENGINE=='webkit' else 'Pixel 7')
+              desk=device(pw,'Desktop Safari' if ENGINE=='webkit' else 'Desktop Chrome');desk['viewport']={'width':1440,'height':1000}
+              for name,url in PAGES.items():
+                try:
+                  a,_=check(browser,mob,name,url,'baseline',False);b,_=check(browser,mob,name,url,'lazy',False)
+                  if not (a['title']==b['title'] and a['price']==b['price'] and a['requests']==58 and b['requests']==0 and b['visible']==0): errors.append(name+': mobile candidate criterion not met')
+                except Exception as e: errors.append(name+': '+str(e)[:250])
+              try:
+                a,_=check(browser,desk,'GOCCIA',PAGES['GOCCIA'],'baseline',True);b,c=check(browser,desk,'GOCCIA',PAGES['GOCCIA'],'lazy',True)
+                if not (b['requests']==0 and c and c['visible']>0 and c['visibleLoaded']==c['visible'] and c['requests']>0 and a['title']==b['title'] and a['price']==b['price']): errors.append('desktop candidate criterion not met')
+              except Exception as e: errors.append('desktop: '+str(e)[:250])
+            finally: browser.close()
+          print('LAZY_VERDICT',json.dumps({'engine':ENGINE,'errors':errors,'pass':not errors}),flush=True)
+          assert not errors, '; '.join(errors)
+          PY
