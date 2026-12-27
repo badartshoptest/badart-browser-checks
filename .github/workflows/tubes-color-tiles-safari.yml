@@ -50,7 +50,7 @@ jobs:
           BASE = 'https://www.badart-shop.de/'
           PAIRS = dict(zip('C0 C1 C2 C3 G0 G1 G2 G3 G5 Farbkarte Galvanik-Farbkarte'.split(),'40537a1bdb1f0811d3411ea748705aed aeb170d8ec2fe6b04f1e9d29f8a7e16d 09f3b112ec89729aefaef979e22c61ed 8b8fe4b80996c9e83fc96bce8d4fd561 b16dc5ee3cb98c3f91e605a43f23d332 a9e870e280bfc76f3acad93709e551f8 986d3ef67566a9ad153f02c22f7acceb 21e6ef75bd69159c60b0144837242e67 d43881ea01054f0301f6b4abc06212d3 7f6e7b6f557025ec545cd1cf26be5751 df249edb1bfb63038747394b9527e3cf'.split()))
           PAGES = [
-           ('SMART K','tubes-radiatori-smart-k-elektrischer-handtuchwaermer-mit-design-verschlusskappe-und-standard-halterung-breite-40cm-hoehe-77-9cm-lackiert-nach-kategorie-c0-sm15kel-080040t5st-c0',list(PAIRS)[:9],'G2'),
+           ('SMART K','tubes-radiatori-smart-k-elektrischer-handtuchwaermer-mit-design-verschlusskappe-und-standard-halterung-breite-40cm-hoehe-77-9cm-lackiert-nach-kategorie-c0-sm15kel-080040t5st-c0',list(PAIRS)[:9],'G3'),
            ('BASICS 14','tubes-radiatori-basics-14-handtuchhaken-fuer-bath-14-handtuchwaermer-lackiert-nach-tubes-farbkarte-za14-ap-div',list(PAIRS)[9:],'Galvanik-Farbkarte')]
           d=create_driver()
           d.set_page_load_timeout(55)
@@ -95,7 +95,7 @@ jobs:
                   const dot=l.querySelector('.ba-native-stock');
                   const want=!r.disabled&&(r.defaultChecked?selectedReady:available.has(r.value)&&r.classList.contains('is-combinable'));
                   const got=!!(dot&&dot.getBoundingClientRect().width>=7&&dot.getBoundingClientRect().height>=7&&getComputedStyle(dot).visibility==='visible');
-                  return {id:r.value,checked:r.checked,combinable:r.classList.contains('is-combinable'),disabled:r.disabled,title:l.title,media:l.classList.contains('is-display-media'),w:Math.round(b.width),h:Math.round(b.height),x:b.left,right:b.right,radius:getComputedStyle(l).borderTopLeftRadius,src:i?.currentSrc||i?.src||'',loaded:!!(i?.complete&&i.naturalWidth>0),iw:ib?.width||0,ih:ib?.height||0,want,got};
+                  return {id:r.value,checked:r.checked,combinable:r.classList.contains('is-combinable'),disabled:r.disabled,title:l.title,media:l.classList.contains('is-display-media'),w:Math.round(b.width),h:Math.round(b.height),x:b.left,right:b.right,radius:getComputedStyle(l).borderTopLeftRadius,src:i?.currentSrc||i?.src||'',loaded:!!(i?.complete&&i.naturalWidth>0),naturalWidth:i?.naturalWidth||0,iw:ib?.width||0,ih:ib?.height||0,want,got};
                 });
                 const n=performance.getEntriesByType('navigation')[0], p=performance.getEntriesByType('paint').find(e=>e.name==='first-contentful-paint');
                 return {sku:norm(document.querySelector('.product-detail-ordernumber')?.innerText),viewport:innerWidth,docWidth:document.documentElement.clientWidth,groups:groups.length,options,custom:q('button.ba-color,button.ba-ms-tile').length,delivery:{present:!!delivery,ready:selectedReady,nativeReady:!!indicator?.classList.contains('bg-success'),legacy:!!document.getElementById('ba-delivery-126')||q('script[src]').some(x=>x.src.includes('ba-time-126'))},ms:n?{ttfb:Math.round(n.responseStart-n.startTime),domReady:Math.round(n.domContentLoadedEventEnd-n.startTime),load:Math.round(n.loadEventEnd-n.startTime),fcp:p?Math.round(p.startTime):null,origin:performance.timeOrigin}:null};
@@ -116,8 +116,9 @@ jobs:
               for code in codes:
                   o=next(x for x in state['options'] if x['id']==PAIRS[code])
                   basename=unquote(urlsplit(o['src']).path).rsplit('/',1)[-1]
-                  assert re.match(r'^BADART-TUBES-'+re.escape(code)+r'(?=[_.-])',basename),('Wrong image',code,o)
-                  if code=='Farbkarte': assert not basename.startswith('BADART-TUBES-Galvanik-Farbkarte')
+                  expected_code={'Farbkarte':'C3','Galvanik-Farbkarte':'G2'}.get(code,code)
+                  assert re.match(r'^BADART-TUBES-'+re.escape(expected_code)+r'(?=[_.-])',basename),('Wrong image',code,o)
+                  if code=='G3': assert o['naturalWidth']==256,('Old G3 tile still served',o)
                   assert o['media'] and o['loaded'] and o['iw']>0 and o['ih']>0
                   assert o['w']==o['h']==(46 if TARGET=='iphone' else 52),('Incorrect tile dimensions',code,o)
                   assert o['x']>=-1 and o['right']<=state['docWidth']+1,('Tile is outside viewport',code,o)
@@ -158,3 +159,4 @@ jobs:
           finally:
               d.quit()
           PY
+
