@@ -142,7 +142,7 @@ jobs:
                   assert r['delivery']['ready']==r['delivery']['nativeReady'], ('Inconsistent delivery indicator',pname,r)
                   if pname.startswith('CEA'):
                       assert r['sku']=='1134239' and len(r['nativeColors'])==5, ('Wrong article or colors',r)
-                      assert all(c['w']==c['h'] and c['w']>=35 and (c['radius'].endswith('%') or float(c['radius'].removesuffix('px'))>=c['w']/2) and c['backgroundImage']=='none' for c in r['nativeColors']), ('Color circles are not native solid circles',r)
+                      assert all(c['w']==c['h'] and c['w']>=35 and (c['radius'].endswith('%') or float(c['radius'].removesuffix('px'))>=c['w']/2) and c['backgroundImage'].startswith('linear-gradient(112deg,') for c in r['nativeColors']), ('Color circles are not native circles with original static metallic sheen',r)
                   if pname.startswith('Missoni'):
                       assert r['sku']=='2452809' and len(r['missoniSizes'])==7, ('Wrong article or option count',r)
                       if TARGET=='iphone':
@@ -168,6 +168,15 @@ jobs:
                   wait.until(lambda _:not ready_check()['mismatches'])
                   r=ready_check();print('VARIANT-PASS',TARGET,name,before,r['sku'],len(r['actual']),flush=True)
                   assert not r['custom'] and not r['delivery']['legacy'] and r['delivery']['nativeDot']
+              open_product(PAGES[2][1]); wait.until(lambda _:d.execute_script("return document.querySelectorAll('#ba-vita input[type=checkbox]').length===2"))
+              selected=d.execute_script("""const o=document.querySelector('#ba-vita input[type=checkbox]');if(!o||o.disabled)return false;if(!o.checked)o.click();return o.checked;""")
+              assert selected, 'VITA accessory selection unavailable'
+              sku=ready_check()['sku']
+              clicked=d.execute_script("""const r=[...document.querySelectorAll('.ba-native-swatch input[type=radio].is-combinable')].find(x=>!x.checked&&!x.disabled&&x.nextElementSibling?.title.includes('sofort verfügbar'));if(!r)return false;r.nextElementSibling.click();return true;""")
+              assert clicked, 'VITA alternative ready color missing'
+              wait.until(lambda _:ready_check()['sku'] not in ('',sku) and d.execute_script("return !!document.querySelector('#ba-vita input[type=checkbox]:checked')"))
+              assert not ready_check()['mismatches'], 'VITA stock marker mismatch'
+              print('VITA-ACCESSORY-PASS',TARGET,sku,ready_check()['sku'],flush=True)
               results={}
               for name,path in PAGES:
                   samples=[]; seen=set()
