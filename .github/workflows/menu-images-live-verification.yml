@@ -1,0 +1,98 @@
+name: BADART LIVE menu lazy - read-only verification
+on:
+  push:
+    branches: [qa/menu-images-ab-2026-12-27]
+    paths: [.github/workflows/menu-images-live-verification.yml]
+permissions:
+  contents: read
+jobs:
+  validate:
+    if: github.repository == 'badartshoptest/badart-browser-checks' && github.ref == 'refs/heads/qa/menu-images-ab-2026-12-27'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit]
+    env:
+      ENGINE: ${{ matrix.engine }}
+      PYTHONUNBUFFERED: 1
+    steps:
+      - name: Install pinned browser
+        run: |
+          python -m pip install --disable-pip-version-check playwright==1.56.0
+          python -m playwright install --with-deps "$ENGINE"
+      - name: Measure actual LIVE product pages (GET and HEAD only)
+        run: |
+          python - <<'PY'
+          import os, json, re
+          from html.parser import HTMLParser
+          from playwright.sync_api import sync_playwright
+          PAGES={
+            'GOCCIA':'https://www.badart-shop.de/gessi-goccia-freies-ablaufventil-fuer-waschbecken-ohne-ueberlauf-anschluss-1-1-4-zoll-kupfer-pvd-01391030',
+            'VITA':'https://www.badart-shop.de/gessi-vita-gessi-multifunktionsspender-mit-digitalem-wahlschalter-und-einhebelmischer-mit-schwenkbarem-auslauf-zu-kombinieren-mit-kuehleinheit-60802-und-oder-heisswassereinheit-60806-warmes-bronze-gebuerstet-pvd-60720726',
+            'QUOOKER':'https://www.badart-shop.de/quooker-pro3-fusion-square-kochendwasserspender-fuer-warmwasseranschluss-edelstahl-3fsrvs'}
+          MENU='header .navigation-flyout img.navigation-flyout-category-image-media'
+          CLASS='navigation-flyout-category-image-media'
+          ENGINE=os.environ['ENGINE']
+          def snapshot(page):
+            return page.evaluate('''sel=>{const imgs=[...document.querySelectorAll(sel)], urls=new Set(imgs.map(i=>i.currentSrc||i.src)), resources=performance.getEntriesByType('resource').filter(r=>urls.has(r.name));const visible=imgs.filter(i=>i.getClientRects().length&&i.getBoundingClientRect().width>0&&i.getBoundingClientRect().height>0);const nav=performance.getEntriesByType('navigation')[0];return {loadMs:Math.round(nav.loadEventEnd),ttfbMs:Math.round(nav.responseStart),fcpMs:Math.round(performance.getEntriesByName('first-contentful-paint')[0]?.startTime||0),total:imgs.length,lazy:imgs.filter(i=>i.loading==='lazy').length,requests:resources.length,bytes:resources.reduce((a,r)=>a+r.transferSize,0),visible:visible.length,visibleLoaded:visible.filter(i=>i.complete&&i.naturalWidth>0).length,title:document.querySelector('h1')?.textContent?.trim(),price:document.querySelector('.product-detail-price')?.textContent?.trim(),productLoaded:[...document.querySelectorAll('main img')].some(i=>i.naturalWidth>0&&i.getClientRects().length)} }''',MENU)
+          def check(browser,device,label,url,rep,desktop):
+            ctx=browser.new_context(**device,service_workers='block')
+            pg=ctx.new_page();writes=set()
+            if ENGINE=='chromium' and not desktop:
+              cdp=ctx.new_cdp_session(pg)
+              cdp.send('Network.enable')
+              cdp.send('Network.emulateNetworkConditions',{'offline':False,'latency':150,'downloadThroughput':250000,'uploadThroughput':250000})
+            def route(r):
+              req=r.request
+              if req.method not in ('GET','HEAD'):
+                writes.add(req.method);r.abort();return
+              r.continue_()
+            ctx.route('**/*',route)
+            try:
+              res=pg.goto(url,wait_until='load',timeout=60000)
+              assert res and res.status==200
+              pg.wait_for_timeout(1200)
+              before=snapshot(pg)
+              assert before['total']==58 and before['title'] and before['price'] and before['productLoaded'], 'incomplete product'
+              assert before['lazy']==58 and before['requests']==0 and before['visible']==0, 'LIVE initial menu image criterion not met'
+              print('LIVE_INITIAL',json.dumps({'engine':ENGINE,'label':label,'repeat':rep,'desktop':desktop,'data':before,'blockedMethods':sorted(writes)}),flush=True)
+              after=None
+              if desktop:
+                consent=pg.locator('button, a.btn').filter(has_text=re.compile(r'^\s*(Nur notwendige(?: Cookies)?|Nur technisch notwendige(?: Cookies)?|Nur erforderliche(?: Cookies)?|Ablehnen|Alle ablehnen)\s*$',re.I))
+                clicked=False
+                for c in consent.all():
+                  if c.is_visible():
+                    c.click(timeout=5000);clicked=True;break
+                pg.wait_for_timeout(500)
+                trigger=pg.locator('header a[data-flyout-menu-trigger]').filter(has_text=re.compile(r'^\s*MARKEN\s*$',re.I)).first
+                trigger.wait_for(state='visible',timeout=8000)
+                print('LIVE_TRIGGER',json.dumps({'engine':ENGINE,'repeat':rep,'consentClicked':clicked,'hit':trigger.evaluate('e=>{const r=e.getBoundingClientRect();const hit=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);return {host:hit?.tagName,inside:e.contains(hit),class:hit?.className?.toString()?.slice(0,100)}}')}),flush=True)
+                trigger.hover(timeout=8000)
+                pg.wait_for_function("document.querySelectorAll('header .navigation-flyout.is-open img.navigation-flyout-category-image-media').length===25",timeout=12000)
+                pg.wait_for_function("[...document.querySelectorAll('header .navigation-flyout.is-open img.navigation-flyout-category-image-media')].every(i=>i.complete&&i.naturalWidth>0)",timeout=15000)
+                after=snapshot(pg)
+                print('LIVE_OPEN',json.dumps({'engine':ENGINE,'label':label,'repeat':rep,'data':after}),flush=True)
+              return before,after
+            finally: ctx.close()
+          def device(pw,name):
+            d=dict(pw.devices[name]);d.pop('default_browser_type',None);return d
+          errors=[]
+          with sync_playwright() as pw:
+            browser=getattr(pw,ENGINE).launch(headless=True)
+            try:
+              mob=device(pw,'iPhone 13' if ENGINE=='webkit' else 'Pixel 7')
+              desk=device(pw,'Desktop Safari' if ENGINE=='webkit' else 'Desktop Chrome');desk['viewport']={'width':1440,'height':1000}
+              for name,url in PAGES.items():
+                for rep in range(1,4):
+                  try: check(browser,mob,name,url,rep,False)
+                  except Exception as e: errors.append(name+' repeat '+str(rep)+': '+str(e)[:250])
+              try:
+                before,after=check(browser,desk,'GOCCIA',PAGES['GOCCIA'],1,True)
+                if not (after and after['visible']==25 and after['visibleLoaded']==25 and after['requests']==25): errors.append('desktop menu criterion not met')
+              except Exception as e: errors.append('desktop: '+str(e)[:250])
+            finally: browser.close()
+          print('LIVE_VERDICT',json.dumps({'engine':ENGINE,'errors':errors,'pass':not errors}),flush=True)
+          assert not errors, '; '.join(errors)
+          PY
