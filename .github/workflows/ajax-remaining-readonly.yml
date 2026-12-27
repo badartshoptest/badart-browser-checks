@@ -1,0 +1,242 @@
+name: BADART LIVE - isolated AJAX and remaining JavaScript A/B
+on:
+  push:
+    branches: ['qa/ajax-dedup-analysis-2026-12-28']
+    paths: ['.github/workflows/ajax-remaining-readonly.yml']
+permissions:
+  contents: read
+concurrency:
+  group: badart-login-target-safari-macos-15-intel
+  cancel-in-progress: false
+jobs:
+  compare:
+    if: github.repository == 'badartshoptest/badart-browser-checks' && github.event.repository.private == false && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && github.ref == 'refs/heads/qa/ajax-dedup-analysis-2026-12-28'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    env:
+      PYTHONUNBUFFERED: 1
+    steps:
+      - name: Install pinned WebKit QA browser
+        run: |
+          python -m pip install --disable-pip-version-check playwright==1.56.0
+          python -m playwright install --with-deps webkit
+      - name: Protected read-only signed cart and checkout paired measurements
+        env:
+          SHOP_TEST_EMAIL: ${{ secrets.SHOP_TEST_EMAIL }}
+          SHOP_TEST_PASSWORD: ${{ secrets.SHOP_TEST_PASSWORD }}
+        run: |
+          python -u - <<'PY'
+          import os, re, json, statistics, hashlib, time, itertools
+          from collections import Counter
+          from urllib.parse import urlsplit
+          from playwright.sync_api import sync_playwright
+          BASE='https://www.badart-shop.de'; CART=BASE+'/checkout/cart'; CHECKOUT=BASE+'/checkout/confirm'
+          OWNER='www.badart-shop.de'; TRUST={'widgets.trustedshops.com','customer-data-api.trstd-login.trustedshops.com'}; FONTS={'fonts.googleapis.com','fonts.gstatic.com'}
+          MODES=('A','B_ajax','C_cms')
+          REPS=[('A','B_ajax','C_cms'),('B_ajax','C_cms','A'),('C_cms','A','B_ajax'),('C_cms','B_ajax','A'),('A','C_cms','B_ajax')]
+          OPTIONAL_AJAX={'/netzp/shopmanager/statistics','/acris/last-search-terms'}
+          OPTIONAL_JS=re.compile(r'^/theme/[a-zA-Z0-9_-]+/js/(digi1-cms-element-teaser/digi1-cms-element-teaser|solid-advanced-slider-elements/solid-advanced-slider-elements)\.js$')
+          USER=os.environ.pop('SHOP_TEST_EMAIL',''); SECRET=os.environ.pop('SHOP_TEST_PASSWORD','')
+          assert USER and SECRET and hashlib.sha256(USER.strip().lower().encode()).hexdigest()=='8542057f5b924925fb2f95fd7e125c6a02475d18fb533253af24d85fc5e457f2', 'dedicated QA identity required'
+          def log(label,x): print(label,json.dumps(x,ensure_ascii=True,sort_keys=True),flush=True)
+          def require(x,reason):
+              if not x: raise RuntimeError(reason)
+          def same_shop(u): return u.scheme=='https' and u.hostname==OWNER and u.netloc==OWNER
+          def cleanpath(path):
+              return '/'.join(x if re.fullmatch(r'[A-Za-z._-]{1,36}',x) else '[id]' for x in path.split('/') if x)[:100]
+          class Guard:
+              def __init__(self,mode,login=False):
+                  self.mode=mode;self.login=login;self.reset()
+              def reset(self):
+                  self.count=Counter();self.denied=Counter();self.shipping=[];self.shipping_body=[];self.paths=Counter()
+              def handler(self,r):
+                  q=r.request;u=urlsplit(q.url);path=u.path.rstrip('/') or '/';own=same_shop(u)
+                  if own and (re.search(r'^/checkout/(?:order|finish|line-item|cart/line-item|cart/add|cart/remove|cart/delete|configure)(?:/|$)',path) or re.search(r'^/store-api/checkout/(?:order|cart)(?:/|$)',path)):
+                      self.denied['forbidden_checkout_route']+=1;r.abort('blockedbyclient');return
+                  if q.is_navigation_request() and q.resource_type=='document' and q.frame.parent_frame is None:
+                      if not own or path not in ('/account/login','/account','/checkout/cart','/checkout/confirm'):
+                          self.denied['unexpected_navigation']+=1;r.abort('blockedbyclient');return
+                  if own and path=='/ajax-shipping-country-id':
+                      b=q.post_data_buffer or b''
+                      # Compare exact payloads and endpoint locally. Never print data, identifiers, header values, or digests.
+                      self.shipping_body.append(b)
+                      h=q.headers
+                      self.shipping.append((q.method,q.url,b,h.get('content-type',''),h.get('x-requested-with','')))
+                      self.count['shipping_attempts']+=1
+                  if q.method not in ('GET','HEAD'):
+                      if not (self.login and own and path=='/account/login' and q.method=='POST' and q.is_navigation_request()):
+                          self.denied[('shop:' if own else 'external:')+q.method+(':'+cleanpath(path) if own else '')]+=1;r.abort('blockedbyclient');return
+                  if own and q.method=='GET' and path in OPTIONAL_AJAX:
+                      self.paths[path]+=1
+                      self.count['optional_ajax_seen']+=1
+                      if self.mode=='B_ajax' and not self.login:
+                          self.count['optional_ajax_blocked']+=1;r.abort('blockedbyclient');return
+                      self.count['optional_ajax_allowed']+=1
+                  if own and q.method=='GET' and OPTIONAL_JS.fullmatch(path):
+                      self.count['optional_cms_js_seen']+=1
+                      if self.mode=='C_cms' and not self.login:
+                          self.count['optional_cms_js_blocked']+=1;r.abort('blockedbyclient');return
+                      self.count['optional_cms_js_allowed']+=1
+                  r.continue_()
+              def proof(self):
+                  n=len(self.shipping)
+                  return {'attempts':n,'same_url_method_body_headers':n>=2 and len(set(self.shipping))==1,'same_body':n>=2 and len(set(self.shipping_body))==1,'empty_bodies':n>0 and all(not b for b in self.shipping_body),'methods':sorted(set(q[0] for q in self.shipping))}
+          INIT_DIAG=r"""(()=>{
+            if(!/^\/checkout\/(?:cart|confirm)\/?$/.test(location.pathname))return;
+            const round=v=>Math.round(v||0), clean=x=>{try{const u=new URL(String(x),location.href);if(u.origin!==location.origin)return null;return u.pathname.split('/').map(s=>!s?'':/^[A-Za-z0-9._-]{1,100}$/.test(s)&&!/[0-9a-f]{24,}|\d{8,}/i.test(s)?s:'[id]').join('/')}catch{return null}};
+            const trace=()=>String(new Error().stack||'').split('\n').flatMap(line=>{const m=line.match(/https:\/\/www\.badart-shop\.de\/[^\s)]+/);if(!m)return [];const loc=m[0].match(/:(\d+):(\d+)$/),p=clean(loc?m[0].slice(0,loc.index):m[0]);const fn=line.split('@')[0].trim();return p?[{file:p,line:loc?Number(loc[1]):null,col:loc?Number(loc[2]):null,fn:/^[\w.$<>\[\] -]{1,70}$/.test(fn)?fn:null}]:[]}).slice(0,6);
+            const arr=[],long=[],gaps=[],W=new WeakMap(),norm=x=>/^(GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS)$/i.test(String(x))?String(x).toUpperCase():'OTHER';
+            const op=XMLHttpRequest.prototype.open,sd=XMLHttpRequest.prototype.send,ft=window.fetch;
+            XMLHttpRequest.prototype.open=function(method,url,...rest){const r=Reflect.apply(op,this,[method,url,...rest]);const p=clean(url);if(p)W.set(this,{kind:'xhr',method:norm(method),path:p,open:round(performance.now()),stack:trace()});else W.delete(this);return r};
+            XMLHttpRequest.prototype.send=function(...args){const d=W.get(this);if(d&&arr.length<120){d.start=round(performance.now());arr.push(d);this.addEventListener('loadend',()=>{d.end=round(performance.now());d.status=this.status},{once:true})}return Reflect.apply(sd,this,args)};
+            if(ft)window.fetch=function(input,init){const p=clean(typeof input==='string'||input instanceof URL?input:input?.url),d=p&&arr.length<120?{kind:'fetch',method:norm(init?.method||input?.method||'GET'),path:p,start:round(performance.now()),stack:trace()}:null;const r=Reflect.apply(ft,this,arguments);if(d){arr.push(d);r.then(x=>{d.end=round(performance.now());d.status=x.status},()=>{d.end=round(performance.now());d.status=0})}return r};
+            const longSupported=!!window.PerformanceObserver?.supportedEntryTypes?.includes('longtask');if(longSupported)try{new PerformanceObserver(l=>l.getEntries().forEach(x=>long.push([round(x.startTime),round(x.duration)]))).observe({type:'longtask',buffered:true})}catch{}
+            let previous=performance.now();const tick=setInterval(()=>{const t=performance.now(),gap=t-previous;if(gap>85&&gaps.length<100)gaps.push([round(previous),round(t),round(gap)]);previous=t;if(t>15000)clearInterval(tick)},25);
+            window.__baDiag={arr,long,gaps,longSupported,clean};
+          })()"""
+          def make_context(browser,dev,guard,state=None):
+              options=dict(dev);options.pop('default_browser_type',None)
+              if state: options['storage_state']=state
+              ctx=browser.new_context(**options,service_workers='block')
+              if not guard.login: ctx.add_init_script(INIT_DIAG)
+              ctx.route('**/*',guard.handler)
+              return ctx
+          def path(pg): return urlsplit(pg.url).path.rstrip('/') or '/'
+          def goto(pg,url,expected):
+              r=pg.goto(url,wait_until='load',timeout=65000)
+              require(r and r.status==200 and same_shop(urlsplit(pg.url)) and path(pg)==expected,'navigation failed or redirected')
+              pg.wait_for_function("document.readyState==='complete' && performance.getEntriesByType('navigation')[0]?.loadEventEnd>0 && !!document.querySelector('main')",timeout=15000)
+          def consent(pg):
+              pat=re.compile(r'^\s*(Nur erforderliche(?: Cookies)?|Nur notwendige(?: Cookies)?|Nur technisch notwendige(?: Cookies)?|Ablehnen|Alle ablehnen)\s*$',re.I)
+              choices=pg.locator('button, a.btn').filter(has_text=pat)
+              def click_visible():
+                  for c in choices.all():
+                      if c.is_visible(): c.click(timeout=5000);return True
+                  return False
+              if click_visible(): return
+              setting=pg.get_by_text('Datenschutzeinstellungen',exact=True)
+              for c in setting.all():
+                  if c.is_visible(): c.click(timeout=5000);pg.wait_for_timeout(300);require(click_visible(),'necessary consent unavailable');return
+              require(False,'fresh session: no necessary-cookie control')
+          def login(browser,dev):
+              guard=Guard('A',True);ctx=make_context(browser,dev,guard)
+              try:
+                  pg=ctx.new_page();goto(pg,BASE+'/account/login','/account/login');consent(pg)
+                  require(same_shop(urlsplit(pg.url)) and path(pg)=='/account/login','login origin')
+                  mail=pg.locator('#loginMail');pwd=pg.locator('#loginPassword')
+                  mail.wait_for(state='visible',timeout=10000);pwd.wait_for(state='visible',timeout=10000)
+                  proof="""()=>{const m=document.querySelector('#loginMail'),p=document.querySelector('#loginPassword'),f=m?.form,b=f?.querySelector('button[type=submit]');return !!(window===window.top&&location.origin==='https://www.badart-shop.de'&&location.pathname.replace(/\\/$/,'')==='/account/login'&&m&&p&&p.type==='password'&&p.form===f&&f.method==='post'&&new URL(f.action).origin===location.origin&&['/account/login','/account/login/'].includes(new URL(f.action).pathname)&&b&&!b.hasAttribute('formaction')&&!b.hasAttribute('formtarget'))}"""
+                  require(pg.evaluate(proof),'exact login form required');mail.fill(USER);require(pg.evaluate(proof),'form changed');pwd.fill(SECRET);require(pg.evaluate(proof),'form changed')
+                  with pg.expect_navigation(wait_until='load',timeout=60000):
+                      pg.locator('form').filter(has=mail).locator('button[type=submit]').click(timeout=10000)
+                  guard.login=False
+                  require(same_shop(urlsplit(pg.url)) and path(pg) in ('/account','/checkout/confirm'),'test account not authenticated; no retry')
+                  require(pg.evaluate("()=>!!document.querySelector('a[href*=\"/account/logout\"]') || /BADART\\s+Testkunde/i.test(document.body.innerText)"),'no protected account evidence')
+                  log('LOGIN_PASS',{'necessaryConsent':True,'accountProof':True})
+                  return ctx.storage_state()
+              finally: ctx.close()
+          SNAP=r"""()=>{const main=document.querySelector('main'),t=e=>e?.textContent?.trim().replace(/\s+/g,' ')||'',price=e=>{const m=t(e).match(/([\d.]+),(\d{2})\s*€/);return m?Number(m[1].replace(/\./g,'')+m[2]):null};if(!main)return null;const terms=[...main.querySelectorAll('.checkout-aside-summary-list dt')];const ship=terms.find(e=>t(e).startsWith('Versandkosten'))?.nextElementSibling;const rows=[...main.querySelectorAll('.line-item-product.is-default')];const items=rows.map(e=>{const i=e.querySelector('input[name=quantity]');const id=[e.querySelector('.line-item-remove-button')?.form?.action,i?.form?.action].map(x=>x?.split('/').pop()).find(x=>x&&/^[a-f0-9]{32}$/.test(x))||'';return {id,q:Number(i?.defaultValue),amt:price(e.querySelector('.line-item-total-price-value')),known:/FROST|Scaletta|Missoni|Gessi/i.test(e.innerText)}});const discounts=[...main.querySelectorAll('.line-item-promotion')].map(e=>[t(e.querySelector('.line-item-label')),price(e.querySelector('.line-item-total-price-value'))]).sort();const pay=main.querySelector('select[id^=badart-payment-choice-]');return {items:items.sort((a,b)=>a.id.localeCompare(b.id)),discounts,total:price(main.querySelector('dd.checkout-aside-summary-total')),ship:price(ship),pay:t(pay?.selectedOptions?.[0]),busy:!!main.querySelector('.line-item-product input[name=quantity]:disabled, .line-item-product [aria-busy=true], [data-badart-payment-choice][aria-busy=true]'),terms:!!main.querySelector('.tcinn-ac-confirm-tos input[type=checkbox]:checked')} }"""
+          def basket(pg):
+              require(path(pg)=='/checkout/cart','basket path')
+              pg.wait_for_function("!!document.querySelector('main dd.checkout-aside-summary-total') && !!document.querySelector('main select[id^=badart-payment-choice-]')",timeout=20000)
+              b=pg.evaluate(SNAP)
+              require(b and len(b['items'])==5 and all(x['id'] and x['q']==1 and x['known'] and x['amt'] is not None for x in b['items']) and len({x['id'] for x in b['items']})==5 and b['total']==702225 and b['ship']==0 and b['pay']=='Banküberweisung -3%' and len(b['discounts'])==4 and not b['terms'],'five-item original QA fixture unavailable; no changes made')
+              return {k:v for k,v in b.items() if k not in ('busy','terms')}
+          CK=r"""()=>{const m=document.querySelector('main');if(!m)return null;const val=e=>{const x=e?.textContent?.match(/([\d.]+),(\d{2})\s*€/);return x?Number(x[1].replace(/\./g,'')+x[2]):null};const totals=[...m.querySelectorAll('dd.checkout-aside-summary-total,.tcinn-ac-mobile-summary-grandtotal')].map(val).filter(x=>x!==null);return {totals,terms:!!m.querySelector('.tcinn-ac-confirm-tos input[type=checkbox]:checked'),order:!![...m.querySelectorAll('button')].find(x=>/zahlungspflichtig bestellen/i.test(x.innerText))}}"""
+          METRICS=r"""()=>{const n=performance.getEntriesByType('navigation')[0],r=performance.getEntriesByType('resource');const round=x=>Number.isFinite(x)?Math.round(x):null;const menu=[...document.querySelectorAll('header .navigation-flyout img.navigation-flyout-category-image-media')];const paths=new Set(menu.map(e=>e.currentSrc||e.src));const t=performance.getEntriesByName('badart-summary-first-pass')[0]?.startTime;const classify=e=>{try{const u=new URL(e.name,location.href);return ['widgets.trustedshops.com','customer-data-api.trstd-login.trustedshops.com'].includes(u.hostname)?'trusted':['fonts.googleapis.com','fonts.gstatic.com'].includes(u.hostname)?'fonts':null}catch{return null}};const ext=r.filter(e=>classify(e)).map(e=>({group:classify(e),type:e.initiatorType,end:round(e.responseEnd),beforeLoad:e.responseEnd<=n.loadEventEnd+2}));return {load:round(n.loadEventEnd),ttfb:round(n.responseStart),fcp:round(performance.getEntriesByName('first-contentful-paint')[0]?.startTime),interactive:round(n.domInteractive),dom:round(n.domContentLoadedEventEnd),summary:round(t),resources:r.length,menu:menu.length,menuRequests:r.filter(e=>paths.has(e.name)).length,external:ext,viewport:innerWidth,images:r.filter(e=>e.initiatorType==='img').length}}"""
+          DIAG=r"""()=>{const d=window.__baDiag;if(!d)return null;const t=performance.getEntriesByType('resource'),n=performance.getEntriesByType('navigation')[0],r=x=>Math.round(x||0);const res=t.flatMap(e=>{const p=d.clean(e.name);return p&&['script','xmlhttprequest','fetch'].includes(e.initiatorType)?[{path:p,kind:e.initiatorType,start:r(e.startTime),end:r(e.responseEnd),duration:r(e.duration),transfer:e.transferSize,status:e.responseStatus||null}]:[]});const flags=['ajax-shipping-country-id','badart-summary-first-pass','address-manager','MutationObserver','setTimeout','badart-payment-choice'];const scripts=[...document.scripts].map((s,i)=>s.src?{i,src:d.clean(s.src),async:s.async,defer:s.defer,type:s.type||'classic'}:{i,inline:true,length:s.textContent.length,flags:flags.filter(f=>s.textContent.includes(f))}).filter(s=>s.src||s.flags?.length);return {calls:d.arr,resources:res,scriptTags:scripts,gaps:d.gaps,long:d.long,longSupported:d.longSupported,load:r(n.loadEventEnd)}}"""
+          # Keep the versions separate from measurement and don't print any actual code, URL ids or hashes.
+          VERSION=r"""()=>{const p=[...document.scripts].filter(x=>x.src).map(s=>{try{const u=new URL(s.src);return u.origin===location.origin?u.pathname:null}catch{return null}}).filter(Boolean).sort();const t=[...document.scripts].filter(s=>!s.src&&(s.hasAttribute('data-plugin')||s.textContent.includes('badart-summary-first-pass'))).map(s=>[s.getAttribute('data-plugin')||'',s.textContent]);return {paths:p,tags:t}}"""
+          DOM_AUDIT=r"""()=>{const m=document.querySelector('main'),c={};for(const e of document.querySelectorAll('[data-devc-shipping-location-change-plugin],header *'))for(const a of e.getAttributeNames())if(/^data-devc-shipping-location-change-plugin$|^data-[a-z0-9-]*shipping[a-z0-9-]*country[a-z0-9-]*$/i.test(a)){const x=c[a]||{count:0,visible:0};x.count++;if(e.getClientRects().length&&getComputedStyle(e).visibility!=='hidden')x.visible++;c[a]=x}return {headerCountryElements:c,cartAddress:!!m?.querySelector('select[id^=badart-shipping-address-]:not(:disabled)'),payment:!!m?.querySelector('select[id^=badart-payment-choice-]:not(:disabled)'),errors:m?[...m.querySelectorAll('.alert-danger')].filter(e=>e.getClientRects().length).length:0,hasSearch:!!document.querySelector('header input[type=search],header input[name=search]')}}"""
+          ASSET_AUDIT=r"""()=>{const nav=performance.getEntriesByType('navigation')[0],r=performance.getEntriesByType('resource');const groups={};const ajax=[];for(const e of r){try{const u=new URL(e.name,location.href);if(u.origin!==location.origin)continue;if(['xmlhttprequest','fetch'].includes(e.initiatorType)&&['/widgets/account/address-manager','/widgets/checkout/info','/wishlist/list','/netzp/shopmanager/statistics','/ajax-shipping-country-id','/acris/last-search-terms'].includes(u.pathname)){ajax.push({path:u.pathname,start:Math.round(e.startTime),end:Math.round(e.responseEnd),duration:Math.round(e.duration),transfer:e.transferSize,status:e.responseStatus||null,beforeLoad:e.responseEnd<=nav.loadEventEnd+2});}if(e.initiatorType==='script'){const m=u.pathname.match(/\/js\/([a-z0-9_.-]+)\//i),k=m?m[1]:'other';if(!/^[a-z0-9_.-]{1,60}$/i.test(k))continue;const x=groups[k]||{count:0,decoded:0,transfer:0,latest:0};x.count++;x.decoded+=e.decodedBodySize||0;x.transfer+=e.transferSize||0;x.latest=Math.max(x.latest,Math.round(e.responseEnd));groups[k]=x;}}catch{}}return {ajax,groups}}"""
+          # Work only with the exact script hashes found in the separately prepared, approved 1.0.2 package.
+          EXPECTED={'zenitStratusCustomHeadJs':('ee19d9461a1a69df6dd5cd43fb045c15389484a97aff1f396f4604a794b866f0','f468cb77a26a409e912e4b66dfb73d0dc5f2e59661dda08e560e1c26d60ce69c'),'zenitStratusCustomJs':('c6ddce5c39376d886824e066bec501bae027cccf9c95ec1c9f51a3442fcbf025','d8d8113c2764c3a8434284279b6dade1a8b6e56a6f325461dc5e03d8f2c2e949')}
+          def version(pg):
+              info=pg.evaluate(VERSION);tags=[];state={};lens={}
+              for key,body in info['tags']:
+                  digest=hashlib.sha256(body.encode()).hexdigest()
+                  if key in EXPECTED:
+                      state[key]='input' if digest==EXPECTED[key][0] else 'filtered' if digest==EXPECTED[key][1] else 'other'
+                      lens[key]=len(body);tags.append((key,digest))
+                  elif 'badart-summary-first-pass' in body:
+                      lens['summaryInline']=len(body);tags.append(('summaryInline',digest))
+              # Fingerprint for comparability stays entirely in the runner.
+              return hashlib.sha256(json.dumps([info['paths'],tags],sort_keys=True).encode()).hexdigest(),{'state':state,'lengths':lens}
+          def supplier_source(pg):
+              # The actual markup identifies both independently initialized instances. No extra network request is needed.
+              a=pg.evaluate(r"""()=>{const nodes=[...document.querySelectorAll('[data-devc-shipping-location-change-plugin]')];const urls=nodes.map(e=>{try{return new URL(JSON.parse(e.getAttribute('data-devc-shipping-location-change-plugin-options')).url,location.href)}catch{return null}});return {count:nodes.length,desktop:nodes.filter(e=>e.id==='devcShippingLocationChangeCountryIdDesktop').length,offcanvas:nodes.filter(e=>e.id==='devcShippingLocationChangeCountryIdOffcanvas').length,sameEndpoint:urls.length>=2&&urls.every(u=>u&&u.origin===location.origin&&u.pathname==='/ajax-shipping-country-id'&&u.href===urls[0].href)}}""")
+              log('SHIPPING_DOM_AUDIT',a)
+          def median(x):return round(statistics.median(x),1) if x else None
+
+          def measure(pg,guard,url,view,mode,rep,profile,fixture,errors):
+              guard.reset();errors.clear();goto(pg,url,'/checkout/'+('cart' if view=='cart' else 'confirm'))
+              pg.wait_for_timeout(900)
+              m=pg.evaluate(METRICS)
+              require(m['load']>0 and m['ttfb']>0 and m['menuRequests']==0,'invalid navigation or eager menu requests')
+              if view=='cart':require(basket(pg)==fixture,'basket changed; stop test')
+              else:
+                  pg.wait_for_function("!!document.querySelector('main dd.checkout-aside-summary-total,main .tcinn-ac-mobile-summary-grandtotal')",timeout=20000)
+                  c=pg.evaluate(CK);require(c and fixture['total'] in c['totals'] and not c['terms'] and c['order'],'checkout total or protection invalid')
+              require(not guard.denied.get('forbidden_checkout_route') and not guard.denied.get('unexpected_navigation'),'forbidden checkout route or navigation attempted')
+              if mode=='B_ajax':require(not guard.count['optional_ajax_allowed'],'optional AJAX escaped block')
+              if mode=='C_cms':require(not guard.count['optional_cms_js_allowed'],'optional JS escaped block')
+              d=pg.evaluate(DIAG);require(d is not None,'diagnostic not installed')
+              audit=pg.evaluate(ASSET_AUDIT);dom=pg.evaluate(DOM_AUDIT);fingerprint,rev=version(pg)
+              # Resource and stack timings for the known requests; retain route/function names only.
+              calls=[]
+              for e in d['calls']:
+                  if e['path'] in OPTIONAL_AJAX or e['path'] in ('/ajax-shipping-country-id','/widgets/account/address-manager','/widgets/checkout/info','/wishlist/list'):
+                      calls.append({'path':e['path'],'method':e['method'],'start':e.get('start'),'end':e.get('end'),'status':e.get('status'),'functions':[x.get('fn') for x in e.get('stack',[])[:5]]})
+              rec={'mode':mode,'rep':rep,'profile':profile,'view':view,'metrics':{k:m[k] for k in ('load','ttfb','fcp','interactive','dom','summary','resources','menuRequests')},'counts':dict(guard.count),'paths':dict(guard.paths),'denied':dict(guard.denied),'shippingProof':guard.proof(),'dom':dom,'revision':rev,'pageErrors':len(errors),'ajaxTiming':audit['ajax'],'calls':calls,'assets':audit['groups'],'gaps':d['gaps'][:20]}
+              log('AJAX_SAMPLE',rec)
+              rec['fingerprint']=fingerprint
+              return rec
+
+          def summary(records,profile,view,test):
+              a={x['rep']:x for x in records if x['view']==view and x['mode']=='A'};b={x['rep']:x for x in records if x['view']==view and x['mode']==test}
+              require(set(a)==set(b)==set(range(1,len(REPS)+1)),'incomplete pairing')
+              good=[i for i in sorted(a) if a[i]['fingerprint']==b[i]['fingerprint'] and b[i]['pageErrors']<=a[i]['pageErrors'] and b[i]['dom']['errors']<=a[i]['dom']['errors'] and b[i]['dom']['cartAddress']==a[i]['dom']['cartAddress'] and b[i]['dom']['payment']==a[i]['dom']['payment'] and b[i]['dom']['hasSearch']==a[i]['dom']['hasSearch']]
+              m={}
+              for key in ('load','ttfb','fcp','interactive','dom','summary','resources'):
+                  p=[(a[i]['metrics'][key],b[i]['metrics'][key]) for i in good if a[i]['metrics'][key] is not None and b[i]['metrics'][key] is not None];ds=[x-y for x,y in p]
+                  m[key]={'controlMedian':median([x for x,y in p]),'testMedian':median([y for x,y in p]),'pairedSaving':median(ds),'savingRange':[min(ds),max(ds)] if ds else None,'positive':sum(x>0 for x in ds),'deltas':ds}
+              group='optional_ajax' if test=='B_ajax' else 'optional_cms_js'
+              log('AJAX_RESULT',{'profile':profile,'view':view,'test':test,'validPairs':len(good),'totalPairs':len(a),'revisionDrifts':sum(a[i]['fingerprint']!=b[i]['fingerprint'] for i in a),'functionDifferences':len(a)-len(good)-sum(a[i]['fingerprint']!=b[i]['fingerprint'] for i in a),'controlExposure':[a[i]['counts'].get(group+'_allowed',0) for i in sorted(a)],'blocked':[b[i]['counts'].get(group+'_blocked',0) for i in sorted(b)],'metrics':m})
+
+          def main():
+              with sync_playwright() as pw:
+                  browser=pw.webkit.launch(headless=True)
+                  try:
+                      for profile,device in [('iPhone-WebKit','iPhone 13'),('Desktop-WebKit','Desktop Safari')]:
+                          dev=dict(pw.devices[device]);state=login(browser,dev);verify=Guard('A');c=make_context(browser,dev,verify,state)
+                          try:
+                              pg=c.new_page();goto(pg,CART,'/checkout/cart');fixture=basket(pg);_,rev=version(pg);log('FIXTURE_PASS',{'profile':profile,'items':len(fixture['items']),'historicTotalMatched':True,'paymentMatched':True,'discounts':len(fixture['discounts']),'revision':rev})
+                              supplier_source(pg)
+                          finally:c.close()
+                          records=[]
+                          try:
+                              for rep,order in enumerate(REPS,1):
+                                  for mode in order:
+                                      g=Guard(mode);ctx=make_context(browser,dev,g,state)
+                                      try:
+                                          p=ctx.new_page();errors=[];p.on('pageerror',lambda _e:errors.append(1));records.append(measure(p,g,CART,'cart',mode,rep,profile,fixture,errors));records.append(measure(p,g,CHECKOUT,'checkout',mode,rep,profile,fixture,errors))
+                                      finally:ctx.close()
+                                      time.sleep(.6)
+                              require(len(records)==2*len(REPS)*len(MODES),'incomplete trace samples')
+                              for view in ('cart','checkout'):
+                                  for test in ('B_ajax','C_cms'):summary(records,profile,view,test)
+                          finally:
+                              g=Guard('A');c=make_context(browser,dev,g,state)
+                              try:
+                                  p=c.new_page();goto(p,CART,'/checkout/cart');require(basket(p)==fixture,'final basket changed');log('BASKET_UNCHANGED',{'profile':profile,'items':5,'payment':True,'discounts':True,'totals':True})
+                              finally:c.close()
+                      log('AJAX_PASS',{'profiles':2,'pairedRoundsPerProfile':len(REPS),'modes':len(MODES),'views':2,'orderSubmitted':False,'allShopPostDeniedExceptLogin':True})
+                  finally:browser.close()
+          try:main()
+          except Exception as exc:
+              import traceback
+              loc=[f.lineno for f in traceback.extract_tb(exc.__traceback__) if f.filename=='<stdin>']
+              reason=str(exc) if type(exc) is RuntimeError and re.fullmatch(r'[a-zA-Z0-9 ;,-]+',str(exc)) and len(str(exc))<120 else None
+              log('INCOMPLETE',{'type':type(exc).__name__,'lines':loc,'reason':reason});raise SystemExit(1)
+
+          PY
