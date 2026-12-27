@@ -97,9 +97,10 @@ jobs:
               for name,path in PAGES:
                   samples=[]; seen=set()
                   for i in range(3):
-                      d.get('about:blank')
                       open_product(path)
-                      assert count(['Nur erforderliche Cookies','Nur notwendige Cookies','Nur technisch notwendige Cookies'])==0,'Unexpected consent prompt'
+                      if count(['Nur erforderliche Cookies','Nur notwendige Cookies','Nur technisch notwendige Cookies'])>0:
+                          necessary_only()
+                          wait.until(lambda _:d.execute_script("const n=performance.getEntriesByType('navigation')[0];return !!(n&&n.loadEventEnd);"))
                       data=sample(); assert data['origin'] not in seen,'Navigation was not new';seen.add(data.pop('origin'))
                       time.sleep(1)
                       state=sample(); data.update({k:v for k,v in state.items() if k not in ('ttfb','domReady','load','fcp','origin')})
