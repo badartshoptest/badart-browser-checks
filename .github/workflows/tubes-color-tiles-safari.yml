@@ -1,4 +1,4 @@
-name: BADART TUBES native image tiles - Safari QA
+name: BADART all-brand variant price order - Safari QA
 on:
   push:
     branches: ['qa/tubes-color-tiles-safari-2026-12-27']
@@ -40,7 +40,7 @@ jobs:
         if: matrix.target == 'iphone'
         timeout-minutes: 9
         run: python mobile_setup.py
-      - name: Check all eleven native TUBES tiles and measure Safari
+      - name: Check native colour order, stock points and Safari performance
         run: |
           python -u - <<'PY'
           import os, json, statistics, re
@@ -124,6 +124,81 @@ jobs:
                   assert o['x']>=-1 and o['right']<=state['docWidth']+1,('Tile is outside viewport',code,o)
                   assert o['want']==o['got'],('Stock marker differs',code,o)
               return state
+
+          def price_now():
+              amount=d.execute_script(r"""
+                const p=document.querySelector('.product-detail-price');
+                if(!p)return null;
+                const m=p.textContent.trim().match(/\d[\d.]*,\d{2}/);
+                return m?Number(m[0].replace(/\./g,'').replace(',','.')):null;
+              """)
+              assert isinstance(amount,(int,float)) and amount>0,('No valid visible product price',d.current_url,amount)
+              return amount
+          def exact_option_order(codes,state):
+              expected=PAIRS['C0' if 'C0' in codes else 'Farbkarte']
+              assert state['options'][0]['id']==expected,('Cheapest colour not first',state['options'][0],expected)
+              order=[o['id'] for o in state['options'] if o['combinable'] and not o['disabled']]
+              prices=[]
+              for rid in order:
+                  before=inspect(codes)
+                  if not any(o.get('checked') and o['id']==rid for o in before['options']):
+                      clicked=d.execute_script("""const r=[...document.querySelectorAll('.product-detail-configurator .ba-native-swatch input[type=radio]')].find(x=>x.value===arguments[0]&&!x.checked&&!x.disabled&&x.classList.contains('is-combinable'));if(!r?.nextElementSibling?.matches('label.product-detail-configurator-option-label'))return false;r.nextElementSibling.click();return true;""",rid)
+                      assert clicked,('Price test exact option not selectable',rid)
+                      wait.until(lambda _:inspect(codes)['sku'] not in ('',before['sku']) and any(o.get('checked') and o['id']==rid for o in inspect(codes)['options']))
+                  prices.append(price_now())
+              assert prices==sorted(prices),('Not ascending actual sales prices',order,prices)
+              print('PRICE-ORDER-PASS',TARGET,json.dumps([{'option':k,'price':p} for k,p in zip(order,prices)]),flush=True)
+              return prices
+          def check_other_brands():
+              pages=[
+                  ('CEA 1134239','cea-mil-109-kaltwasserventil-hoehe-115mm-kupfer-satiniert-mil109ps'),
+                  ('Gessi VITA','gessi-vita-gessi-multifunktionsspender-mit-digitalem-wahlschalter-und-einhebelmischer-mit-schwenkbarem-auslauf-zu-kombinieren-mit-kuehleinheit-60802-und-oder-heisswassereinheit-60806-warmes-bronze-gebuerstet-pvd-60720726'),
+                  ('Missoni 2452809','missoni-giacomo-gaestetuch-set-grau-32-30-30-cm-1g3sp9990432'),
+                  ('antoniolupi BIVIO3','antoniolupi-bivio-handtuchstaender-bivio3-6-mc-nero')]
+              def state():
+                  return d.execute_script(r"""
+                    const groups=[...document.querySelectorAll('.product-detail-configurator .ba-native-swatch')];
+                    const ready=new Set((document.getElementById('ba-available-options')?.getAttribute('data-ready')||'').trim().split(/\s+/).filter(Boolean));
+                    const delivery=document.querySelector('.product-detail-buy .product-detail-delivery-information .delivery-information');
+                    const selectedReady=!!(delivery&&delivery.classList.contains('delivery-available')&&/sofort\s+verfügbar/i.test(delivery.innerText)&&!/nicht\s+sofort\s+verfügbar/i.test(delivery.innerText));
+                    const options=groups.flatMap(g=>[...g.querySelectorAll('input[type=radio]')]).map(r=>{
+                        const l=r.nextElementSibling,dot=l?.querySelector('.ba-native-stock');
+                        const want=!!(!r.disabled&&(r.defaultChecked?selectedReady:ready.has(r.value)&&r.classList.contains('is-combinable')));
+                        const got=!!(dot&&dot.getBoundingClientRect().width>=7&&dot.getBoundingClientRect().height>=7&&getComputedStyle(dot).visibility==='visible');
+                        const b=l?.getBoundingClientRect();
+                        return {id:r.value,title:l?.title,checked:r.checked,want,got,x:b?.left,right:b?.right,y:b?.top,w:Math.round(b?.width||0),h:Math.round(b?.height||0)};
+                    });
+                    const sku=document.querySelector('.product-detail-ordernumber')?.innerText.trim();
+                    return {sku,groups:groups.length,options,custom:document.querySelectorAll('button.ba-color,button.ba-ms-tile').length,width:document.documentElement.clientWidth,delivery:!!delivery,nativeReady:!!delivery?.querySelector('.delivery-status-indicator.bg-success'),selectedReady,load:Math.round(performance.getEntriesByType('navigation')[0]?.loadEventEnd||0)};
+                  """)
+              for name,path in pages:
+                  open_product(path)
+                  if count(LABELS)>0: necessary_only()
+                  wait.until(lambda _:state()['groups']>0)
+                  wait.until(lambda _:all(o['want']==o['got'] for o in state()['options']))
+                  s=state()
+                  assert s['options'] and s['custom']==0 and s['delivery'] and s['nativeReady']==s['selectedReady'],('Native availability failure',name,s)
+                  assert all(o['want']==o['got'] for o in s['options']),('Stock marker mismatch',name,s)
+                  print('BRAND-PASS',TARGET,name,json.dumps(s,ensure_ascii=False),flush=True)
+                  if name.startswith('Missoni'):
+                      rows=[]
+                      for o in s['options']:
+                          if o['w']!=o['h']: continue
+                          row=next((x for x in rows if abs(x[0]-o['y'])<2),None)
+                          if row: row[1]+=1
+                          else: rows.append([o['y'],1])
+                      if TARGET=='iphone': assert [r[1] for r in rows]==[4,3],('Missoni mobile tile rows',rows)
+                  if name.startswith('Gessi'):
+                      wait.until(lambda _:d.execute_script("return document.querySelectorAll('#ba-vita input[type=checkbox]').length===2"))
+                      assert d.execute_script("const o=document.querySelector('#ba-vita input[type=checkbox]');if(!o||o.disabled)return false;if(!o.checked)o.click();return o.checked;")
+                      stock=[o for o in s['options'] if o['got'] and not o['checked']]
+                      if stock:
+                          assert d.execute_script("""const r=[...document.querySelectorAll('.ba-native-swatch input[type=radio].is-combinable')].find(x=>!x.checked&&!x.disabled&&x.value===arguments[0]);if(!r)return false;r.nextElementSibling.click();return true;""",stock[0]['id'])
+                          wait.until(lambda _:state()['sku'] not in ('',s['sku']) and d.execute_script("return !!document.querySelector('#ba-vita input[type=checkbox]:checked')"))
+                          wait.until(lambda _:all(o['want']==o['got'] for o in state()['options']))
+                          print('VITA-STOCK-AND-ACCESSORY-PASS',TARGET,s['sku'],state()['sku'],flush=True)
+                      else:
+                          print('VITA-NO-OTHER-IN-STOCK: actual stock may have changed; green dot consistency checked',TARGET,flush=True)
           results=[]
           try:
               print('Environment',json.dumps({k:safe_text(d.capabilities.get(k,'not reported')) for k in ('browserName','browserVersion','platformName','platformVersion')}),flush=True)
@@ -139,6 +214,9 @@ jobs:
                       assert state['ms']['origin'] not in seen; seen.add(state['ms']['origin'])
                       samples.append(state['ms'])
                       print('SAMPLE',TARGET,name,i+1,json.dumps(state['ms']),flush=True)
+                  price_order=exact_option_order(codes,state)
+                  open_product(path)
+                  state=validate(codes)
                   before=state['sku']
                   target_id=PAIRS[target]
                   clicked=d.execute_script("""const r=[...document.querySelectorAll('.product-detail-configurator .ba-native-swatch input[type=radio]')].find(r=>r.value===arguments[0]&&!r.disabled&&!r.checked&&r.classList.contains('is-combinable'));if(!r?.nextElementSibling?.matches('label.product-detail-configurator-option-label'))return false;r.nextElementSibling.click();return true;""",target_id)
@@ -147,11 +225,12 @@ jobs:
                   after=validate(codes)
                   assert after['sku']!=before
                   med={k:round(statistics.median([s[k] for s in samples if s[k] is not None])) if any(s[k] is not None for s in samples) else None for k in ('ttfb','domReady','load','fcp')}
-                  result={'article':name,'tiles':len(codes),'tileSize':after['options'][0]['w'],'stockDots':sum(x['got'] for x in after['options']),'expectedStockDots':sum(x['want'] for x in after['options']),'variantBefore':before,'variantAfter':after['sku'],'medians':med,'samples':samples}
+                  result={'article':name,'tiles':len(codes),'tileSize':after['options'][0]['w'],'stockDots':sum(x['got'] for x in after['options']),'expectedStockDots':sum(x['want'] for x in after['options']),'variantBefore':before,'variantAfter':after['sku'],'medians':med,'samples':samples,'pricesInDisplayOrder':price_order}
                   results.append(result)
                   print('TUBES-PASS',TARGET,json.dumps(result,ensure_ascii=False,sort_keys=True),flush=True)
+              check_other_brands()
               with open(os.environ['GITHUB_STEP_SUMMARY'],'a',encoding='utf-8') as out:
-                  print('### Native TUBES image association and variant switching: PASS ('+TARGET+')',file=out)
+                  print('### Native TUBES prices, image association, variant switching and cross-brand stock markers: PASS ('+TARGET+')',file=out)
                   print('| Article | Correct images | Tile pixels | Variant switching | Green stock marks (expected/actual) | Median load ms (3) |',file=out)
                   print('|---|---:|---:|---|---:|---:|',file=out)
                   for r in results:
@@ -159,4 +238,5 @@ jobs:
           finally:
               d.quit()
           PY
+
 
