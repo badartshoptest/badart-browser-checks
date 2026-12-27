@@ -1,0 +1,758 @@
+name: BADART LIVE native Safari external-script diagnosis
+on:
+  push:
+    branches: ['qa/menu-images-ab-2026-12-27']
+    paths: ['.github/workflows/native-safari-external-diagnostic.yml']
+permissions:
+  contents: read
+jobs:
+  safari:
+    if: github.repository == 'badartshoptest/badart-browser-checks' && github.event.repository.private == false && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && github.ref == 'refs/heads/qa/menu-images-ab-2026-12-27'
+    name: Native Safari signed navigation ${{ matrix.mode }} ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        target: [safari, iphone]
+        mode: [customer]
+    concurrency:
+      group: badart-${{ matrix.mode == 'customer' && 'login' || 'guest-vouchers' }}-target-safari-macos-15-intel
+      cancel-in-progress: false
+    runs-on: macos-15-intel
+    timeout-minutes: 24
+    env:
+      TARGET: ${{ matrix.target }}
+      CONSENT: necessary
+      IOS_BACKEND: native
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: 8323f60e4e1396c0ba3107f42c8fbbbf90dd46d8
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.13'
+      - name: Pinned browser drivers and self checks
+        run: |
+          python -m pip install --disable-pip-version-check -r requirements.txt
+          python -m unittest -q test_mechanism test_login
+          sudo /usr/bin/safaridriver --enable
+      - name: Native iOS simulator
+        if: matrix.target == 'iphone'
+        run: |
+          python mobile_setup.py
+          python - <<'PY'
+          import json,subprocess,time
+          from pathlib import Path
+          caps=json.loads(Path('mobile-capabilities.json').read_text())
+          udid=caps['appium:udid']
+          developer=subprocess.check_output(['xcode-select','-p'],text=True).strip()
+          sim=Path(developer)/'Applications'/'Simulator.app'
+          # simctl has already confirmed boot. The macOS launcher may block even when the device is ready.
+          try:
+              ui=subprocess.Popen(['open','-a',str(sim),'--args','-CurrentDeviceUDID',udid],
+                                  stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
+                                  start_new_session=True)
+              time.sleep(14)
+              print('Simulator UI launch status:',ui.poll() if ui.poll() is not None else 'pending')
+          except OSError:
+              print('No separate simulator window. Native tap proof is still required.')
+          PY
+      - name: Repeat protected signed cart and checkout with external resource timing
+        env:
+          QA_MODE: ${{ matrix.mode }}
+          SHOP_TEST_EMAIL: ${{ matrix.mode == 'customer' && secrets.SHOP_TEST_EMAIL || '' }}
+          SHOP_TEST_PASSWORD: ${{ matrix.mode == 'customer' && secrets.SHOP_TEST_PASSWORD || '' }}
+        run: |
+          python -u - <<'PY'
+          import os, time, re
+          from urllib.parse import urlsplit
+          from selenium.webdriver.common.by import By
+          from selenium.webdriver.support.ui import WebDriverWait
+          from selenium.common.exceptions import WebDriverException, StaleElementReferenceException, TimeoutException
+          from check_shop import BASE, TARGET, create_driver
+          from pathlib import Path
+
+          email = os.environ.pop('SHOP_TEST_EMAIL', '')
+          password = os.environ.pop('SHOP_TEST_PASSWORD', '')
+          d = None
+          step = 'setup'
+          def report(*bits):
+              text = ' '.join(map(str, bits))
+              print(text, flush=True)
+              with Path(os.environ['GITHUB_STEP_SUMMARY']).open('a', encoding='utf-8') as out:
+                  out.write(text + '\n\n')
+          def stage(label):
+              global step
+              step = label
+              print('STEP', label, flush=True)
+          def require(value,*_):
+              if not value:
+                  raise RuntimeError('check failed')
+          def js(script, *args):
+              return d.execute_script(script, *args)
+          def wait(fn, seconds=38):
+              if isinstance(fn,str):return WebDriverWait(d,seconds,.35,ignored_exceptions=(WebDriverException,)).until(lambda _: js("return ("+fn+")"))
+              return WebDriverWait(d,seconds,.35,ignored_exceptions=(StaleElementReferenceException,)).until(lambda _:fn())
+          def at(path):
+              u = urlsplit(d.current_url)
+              return u.scheme == 'https' and u.netloc == 'www.badart-shop.de' and u.path.rstrip('/') == path
+          def go(path):
+              require(path in ('/account/login','/checkout/cart'))
+              try:
+                  d.get(BASE+path)
+              except TimeoutException:
+                  require(at(path))
+              wait(lambda: js('return document.readyState!=="loading"&&!!document.body'))
+              if at('/checkout/cart'):
+                  stage('cart')
+              if at('/checkout/register'):
+                  stage('checkout requires sign-in again')
+              require(at(path))
+              require(not js("return /403 forbidden|checking your browser|verify you are human|access denied/i.test(document.title+' '+document.body.innerText)"))
+          def consent():
+              stage('necessary cookies only')
+              def find(names):
+                  return js("return [...document.querySelectorAll('button,a.btn')].find(x=>x.getClientRects().length&&arguments[0].includes(x.innerText.trim()))||null",names)
+              choices=['Nur erforderliche Cookies','Nur notwendige','Nur technisch notwendige','Nur technisch notwendige Cookies','Ablehnen']
+              link=wait(lambda:find(choices+['Datenschutzeinstellungen']))
+              if link.text.strip()=='Datenschutzeinstellungen':
+                  js("arguments[0].click()",link)
+                  link=wait(lambda:find(choices))
+              require(at('/account/login'))
+              js("arguments[0].click()", link)
+              wait(lambda:not find(choices+['Datenschutzeinstellungen']))
+              report('PASS necessary cookies only')
+          def sign_in():
+              stage('login controls')
+              require(at('/account/login'))
+              def visible(selector):
+                  return next((e for e in d.find_elements(By.CSS_SELECTOR,selector) if e.is_displayed()),None)
+              mail=wait(lambda:visible('#loginMail'))
+              pwd=wait(lambda:visible('#loginPassword'))
+              submit=js("""
+                  const f=arguments[0].form;
+                  if(!f || f!==arguments[1].form || f.method!=='post' || new URL(f.action).origin!==location.origin ||
+                     !['/account/login','/account/login/'].includes(new URL(f.action).pathname)) return null;
+                  return f.querySelector('button[type=submit]');
+              """,mail,pwd)
+              require(submit and at('/account/login'))
+              stage('prepare existing checkout session')
+              require(not re.search(r'[\r\n\t\ue000-\uf8ff]',email+password))
+              def correct_form():
+                  return at('/account/login') and js("""
+                      const [m,p,b]=arguments,f=m.form;
+                      return window===window.top && location.origin==='https://www.badart-shop.de' &&
+                          location.pathname.replace(/\\/$/,'')==='/account/login' &&
+                          m.id==='loginMail' && p.id==='loginPassword' && p.type==='password' &&
+                          m.isConnected && p.isConnected && b.isConnected && f && f===p.form && f===b.form &&
+                          f.method==='post' && new URL(f.action).origin===location.origin &&
+                          ['/account/login','/account/login/'].includes(new URL(f.action).pathname) &&
+                          !b.hasAttribute('formaction') && !b.hasAttribute('formtarget') &&
+                          m.getClientRects().length>0 && p.getClientRects().length>0;
+                  """,mail,pwd,submit)
+              require(correct_form())
+              if TARGET=='safari':
+                  # A partial keystroke must never lead to a login attempt.
+                  wait('document.readyState==="complete" && document.fonts.status==="loaded"')
+                  def fill_native(field,value):
+                      for attempt in range(2):
+                          require(correct_form())
+                          field.clear()
+                          require(correct_form())
+                          field.send_keys(value)
+                          if correct_form() and field.get_property('value')==value:return
+                      raise RuntimeError('incomplete input')
+                  fill_native(mail,email)
+                  fill_native(pwd,password)
+              else:
+                  # Only prepare the authenticated checkout fixture. Never certify keyboard or login UX here.
+                  stage('iOS checkout session setup only')
+                  require(correct_form())
+                  # Bind isolated WebDriver parameters to exactly these two HTTPS controls.
+                  # No interpolation, value logging, storage, session import or skipped validation.
+                  require(correct_form())
+                  require(js("""
+                      const [m,p,b,user,secret]=arguments,f=m.form;
+                      if(window!==window.top || location.origin!=='https://www.badart-shop.de' ||
+                          !['/account/login','/account/login/'].includes(location.pathname) ||
+                          m!==document.querySelector('#loginMail') || p!==document.querySelector('#loginPassword') ||
+                          p.type!=='password'||!f||f!==p.form||f!==b.form||f.method!=='post'||
+                          new URL(f.action).origin!==location.origin ||
+                          !['/account/login','/account/login/'].includes(new URL(f.action).pathname))return false;
+                      m.value=user;
+                      p.value=secret;
+                      for(const field of [m,p]) {
+                          field.dispatchEvent(new Event('input',{bubbles:true}));
+                          field.dispatchEvent(new Event('change',{bubbles:true}));
+                      }
+                      return m.validity.valid && p.validity.valid && m.value===user && p.value===secret;
+                  """,mail,pwd,submit,email,password))
+                  report('iOS checkout fixture: form populated via WebDriver parameters, keyboard not assessed')
+              stage('validate login form')
+              require(correct_form())
+              require(js("return arguments[0].validity.valid&&arguments[0].value.length===arguments[3]&&arguments[1].value.length===arguments[4]&&arguments[2].form===arguments[1].form",mail,pwd,submit,len(email.encode('utf-16-le'))//2,len(password.encode('utf-16-le'))//2))
+              require(mail.get_property('value')==email and pwd.get_property('value')==password)
+              stage('login once')
+              js("arguments[0].scrollIntoView({block:'center',behavior:'instant'})",submit)
+              time.sleep(.8)
+              require(correct_form() and submit.is_displayed() and submit.is_enabled())
+              if TARGET=='safari':
+                  submit.click()
+              else:
+                  # Only the shop login button can be activated. Observe actual form submission.
+                  sent=js("""
+                      const [m,p,b]=arguments,f=m.form;
+                      if(location.origin!=='https://www.badart-shop.de'||!['/account/login','/account/login/'].includes(location.pathname)||
+                         !f||f.method!=='post'||new URL(f.action).origin!==location.origin||
+                         !['/account/login','/account/login/'].includes(new URL(f.action).pathname)||
+                         f!==p.form||f!==b.form||b.tagName!=='BUTTON'||b.type!=='submit'||b.disabled||
+                         b.hasAttribute('formaction')||!f.checkValidity())return false;
+                      let observed=false;
+                      f.addEventListener('submit',()=>{observed=true},{once:true,capture:true});
+                      b.click();
+                      return observed;
+                  """,mail,pwd,submit)
+                  report('Login submit event observed',bool(sent))
+              stage('authenticated test account')
+              def proof():
+                  if at('/account'):
+                      positive=js(r"""
+                          const text=document.body?.innerText||'';
+                          return !!document.querySelector('a[href*="/account/logout"]') ||
+                            (/hier haben sie direkten zugriff auf ihre profilinformationen/i.test(text) &&
+                             /BADART\s+Testkunde/i.test(text));
+                      """)
+                      if positive:
+                          return 'authenticated'
+                  if at('/account/login') and js("return /kein account mit den angegebenen zugangsdaten/i.test(document.body.innerText)"):
+                      return 'rejected'
+                  if at('/checkout/confirm') and js("""return !!document.querySelector('a[href*="/account/logout"]')"""):
+                      return 'authenticated'
+                  return False
+              try:
+                  result=wait(proof,55)
+              except TimeoutException:
+                  route=next((k for k in ('/account','/account/login','/checkout/confirm','/checkout/cart','/account/recover') if at(k)),'other')
+                  report('Missing proof on',route)
+                  if route!='other':
+                      flags=js("""
+                          const t=document.body.innerText;
+                          return {login:!!document.querySelector('#loginMail'),alert:!!document.querySelector('.alert-danger'),
+                              denied:/403 forbidden|checking your browser|access denied/i.test(t),
+                              overview:/hier haben sie direkten zugriff/i.test(t),
+                              logout:!!document.querySelector('a[href*="/account/logout"]')};
+                      """)
+                      report('Page flags',','.join(k for k in flags if flags[k]))
+                  raise
+              if result=='rejected':
+                  stage('test login rejected - no repeat')
+              require(result=='authenticated' and (at('/account') or at('/checkout/confirm')))
+              report('PASS authenticated session: protected page and account evidence')
+
+          import json
+          from check_shop import safe_text
+          passed=[]
+          issues=[]
+          def check(name,condition):
+              if not condition:
+                  issues.append(name)
+                  print('FAIL',name)
+              else:
+                  passed.append(name)
+          def log(label,obj):
+              print(label,json.dumps(obj,ensure_ascii=True))
+          CART=BASE+'/checkout/cart'
+          TAP=BASE+'/frost-nova2-toilettenpapierhalter-ohne-deckel-schwarz-matt-n1909-b'
+          COOL=BASE+'/tubes-scaletta-wandstehende-elektrische-plug-play-design-handtuchleiter-mit-7-sprossen-schwarz-matt-scm7-1859005'
+          def nav(url):
+              require(url==CART,'navigation scope')
+              stage('cart navigation' if url==CART else 'QA product')
+              old=js('return performance.timeOrigin')
+              js('const u=arguments[0];setTimeout(()=>{if(location.href===u)location.reload();else location.assign(u);},80);return true',url)
+              start=time.monotonic()
+              while time.monotonic()-start<95:
+                  try:
+                      s=js('return {url:location.origin+location.pathname,origin:performance.timeOrigin,state:document.readyState,main:!!document.querySelector("main"),title:document.title}')
+                      if s['url']==url and s['origin']!=old and s['state'] in ('interactive','complete') and s['main']:
+                          require('403' not in s['title'],'access denied')
+                          return
+                  except WebDriverException: pass
+                  time.sleep(.25)
+              raise TimeoutException('navigation incomplete')
+          PP,BANK='PayPal','Banküberweisung -3%'
+          M,O='main','mini'
+          def root(k):
+              return 'main' if k==M else '.cart-offcanvas.show'
+          def readcart(k):
+              return js(r"""
+              const r=document.querySelector(arguments[0]),mini=arguments[1],t=e=>e?.textContent.trim().replace(/\s+/g,' ')||'';
+              if(!r||document.readyState!=='complete'||document.fonts.status!=='loaded'||(location.pathname!=='/checkout/cart'&&!(mini&&location.pathname===arguments[2]))||location.origin!=='https://www.badart-shop.de')return null;
+              const q=s=>r.querySelector(s),all=s=>[...r.querySelectorAll(s)],price=e=>{const m=t(e).match(/([\d.]+),(\d{2})\s*€/);return m?Number(m[1].replace(/\./g,'')+m[2]):null};
+              const panel=q('.ba-cart-goals'),land=q('select[id^=badart-shipping-address-]')||q('select[name=countryId]')||(!mini&&q('select[name=shippingMethodId],.badart-shipping-country')),pay=q('select[id^=badart-payment-choice-]'),h=q('[data-badart-payment-hint]');
+              if((mini&&(!land||land.disabled||!land.value))||!pay||pay.disabled||q('.badart-mini-prices-pending,[data-badart-payment-choice][aria-busy=true]'))return null;
+              if(q('.line-item-product input[name=quantity]:disabled, .line-item-product [aria-busy=true]')||[...r.querySelectorAll('.line-item-product input[name=quantity]')].some(i=>i.value!==i.defaultValue))return null;
+              const box=e=>e.getBoundingClientRect(), fits=e=>!!e&&box(e).width>0&&box(e).height>0&&box(e).left>=-2&&box(e).right<=innerWidth+2&&e.scrollWidth<=e.clientWidth+2&&getComputedStyle(e).visibility==='visible';
+              const rows=all('.line-item-product'),pro=all('.line-item-promotion'),v=e=>price(e.querySelector('.line-item-total-price-value')),label=e=>t(e.querySelector('.line-item-label'));
+              const term=name=>all('.checkout-aside-summary-list dt').find(e=>t(e)===name)?.nextElementSibling;
+              const total=q(mini?'.badart-mini-grandtotal strong:last-child':'dd.checkout-aside-summary-total'),ship=mini?q('.offcanvas-shipping-info .shipping-value'):term('Versandkosten');
+              const key=e=>/Skonto/i.test(label(e))?'bank':/Scaletta/i.test(label(e))?'x15':/Missoni/i.test(label(e))?'x10':/^5\s*% Rabatt ab 5\.000/.test(label(e))?'bonus':'other';
+              const wrap=q(mini?'.offcanvas-summary':'.badart-payment-choice'),sum=q(mini?'.badart-mini-grandtotal':'.checkout-aside-summary-list-container');
+              const skin=wrap&&sum&&getComputedStyle(wrap).backgroundColor==='rgb(252, 251, 249)'&&(mini||Math.abs(box(wrap).bottom-box(sum).top)<2&&getComputedStyle(sum).backgroundColor==='rgb(252, 251, 249)')&&all('.line-item-promotion .line-item-label,.line-item-promotion .line-item-total-price-value').every(e=>getComputedStyle(e).color==='rgb(33, 92, 58)');
+              return {skin:!!skin,de:!!land&&/Deutschland/.test(t(land.selectedOptions?.[0]||land)),selector:!!land&&land.tagName==='SELECT'&&!land.disabled&&fits(land),pay:['PayPal','Banküberweisung -3%'].includes(t(pay.selectedOptions[0]))?t(pay.selectedOptions[0]):'other',items:rows.map(e=>[Number(e.querySelector('input[name=quantity]')?.defaultValue),v(e)]),discounts:pro.map(e=>[key(e),v(e)]),
+                ship:price(ship),total:price(total),n:all('.ba-cart-goals').length,
+                goals:all('.ba-goal').map(e=>[t(e).includes('Versand')?'ship':'bonus',!!e.querySelector('.ba-goal-track'),price(e.querySelector('.ba-goal-rest')||e),parseFloat(e.querySelector('.ba-goal-fill')?.style.width)||0,e.classList.contains('ba-goal-ok')]),
+                hint:price(h?.querySelector('strong')),hints:all('[data-badart-payment-hint]').length,
+                fit:[panel,pay,...all('.ba-goal-track,.ba-goal-fill,[data-badart-payment-hint]')].every(fits),
+                order:!!panel&&box(panel).bottom<=box(pay).top+1&&(!land||!fits(land)||(box(panel).bottom<=box(land).top+1&&box(land).bottom<=box(pay).top+1)),
+                weight:all('.ba-goal,.ba-goal-rest,.ba-goal-ok,[data-badart-payment-hint],[data-badart-payment-hint] strong').every(e=>parseInt(getComputedStyle(e).fontWeight)<=600)
+              }""",root(k),k==O,urlsplit(TAP).path)
+          def settled(k,accept=lambda a:True,seconds=50):
+              previous=None
+              since=0
+              def poll():
+                  nonlocal previous,since
+                  try:a=readcart(k)
+                  except WebDriverException:a=None
+                  if not a or a['total'] is None or a['ship'] is None or a['n']!=1 or not accept(a):
+                      previous=None
+                      return False
+                  if a!=previous:
+                      previous=a
+                      since=time.monotonic()
+                      return False
+                  return a if time.monotonic()-since>=.75 else False
+              return wait(poll,seconds)
+          def inspect_rows(kind,expected):
+              result=js(r"""
+              const [kind,expected,scope]=arguments;
+              const receipt=kind==='checkout'&&!!document.querySelector('main details[open].tcinn-ac-mobile-summary'), base=document.querySelector(receipt?'main details[open].tcinn-ac-mobile-summary':kind==='checkout'?'main':scope);
+              const box=e=>e.getBoundingClientRect(), shown=e=>e&&box(e).width>0&&box(e).height>0&&getComputedStyle(e).visibility==='visible';
+              const pattern={x10:/10\s*%\s*auf ausgewählte Artikel von Missoni/i,x15:/15\s*%\s*auf ausgewählte Scaletta/i,bonus:/5\s*%\s*Rabatt/i,bank:/Skonto/i};
+              const candidates=[...base.querySelectorAll(receipt?'*':'.line-item-promotion')].filter(e=>shown(e)&&!e.closest('.tcinn-ac-mobile-summary-totals')&&!e.querySelector('.tcinn-ac-mobile-summary-totals'));
+              const out=expected.map(([key,cents])=>{
+                const has=e=>pattern[key]?.test(e.innerText)&&/€/.test(e.innerText);
+                const found=candidates.filter(has).filter(e=>!candidates.some(c=>c!==e&&e.contains(c)&&has(c)));
+                const e=found[0];if(!e)return {key,count:0};
+                const txt=e.innerText,match=txt.match(/[−–-]\s*([\d.]+),(\d{2})\s*€/);
+                const lines=[],w=document.createTreeWalker(e,NodeFilter.SHOW_TEXT);
+                while(w.nextNode()){
+                  const n=w.currentNode;if(!n.data.trim()||n.parentElement.closest('.visually-hidden,.sr-only')||getComputedStyle(n.parentElement).visibility!=='visible')continue;
+                  const r=document.createRange();r.selectNodeContents(n);
+                  for(const b of r.getClientRects())if(b.width>1&&b.height>1)lines.push(b);
+                }
+                return {key,count:found.length,noSubtotal:!/Zwischensumme/i.test(txt),amount:!!match&&Number(match[1].replace(/\./g,'')+match[2])===cents,
+                  fits:lines.length>0&&lines.every(b=>b.left>=-2&&b.right<=innerWidth+2)&&e.scrollWidth<=e.clientWidth+3,
+                  width:innerWidth};
+              });
+              if(innerWidth>=900&&!receipt){
+                  // Visible text glyph ranges, excluding screen-reader nodes and box-only padding.
+                  const boxOf=e=>e.getBoundingClientRect(),rnd=v=>Math.round(v*10)/10;
+                  function glyphs(e){
+                    const rects=[];if(!e)return rects;
+                    const w=document.createTreeWalker(e,NodeFilter.SHOW_TEXT);
+                    while(w.nextNode()){
+                      const n=w.currentNode,p=n.parentElement;
+                      if(!n.data.trim()||p.closest('.visually-hidden,.sr-only,script,style')||getComputedStyle(p).visibility!=='visible')continue;
+                      const range=document.createRange();range.setStart(n,n.data.search(/\S/));range.setEnd(n,n.data.trimEnd().length);
+                      for(const r of range.getClientRects())if(r.width>0&&r.height>0)rects.push({p,r});
+                    }
+                    return rects;
+                  }
+                  function measureText(e){
+                    const rs=glyphs(e);if(!rs.length)return null;
+                    let ok=true;let room=innerWidth;
+                    for(const {p,r} of rs){
+                      let left=0,right=innerWidth;
+                      for(let a=p;a;a=a.parentElement){
+                        const cs=getComputedStyle(a),b=boxOf(a);
+                        if(cs.opacity==='0'||cs.visibility!=='visible'||cs.display==='none')ok=false;
+                        if(cs.overflowX!=='visible'&&a.clientWidth>0){left=Math.max(left,b.left+a.clientLeft);right=Math.min(right,b.left+a.clientLeft+a.clientWidth)}
+                        if(cs.overflowY!=='visible'&&cs.overflowY!=='auto'&&cs.overflowY!=='scroll'&&a.clientHeight>0&&(r.top<b.top-2||r.bottom>b.bottom+2))ok=false;
+                      }
+                      room=Math.min(room,right-r.right,r.left-left);
+                      if(r.left<left-1||r.right>right+1)ok=false;
+                    }
+                    const a=Math.min(...rs.map(v=>v.r.left)),b=Math.max(...rs.map(v=>v.r.right)),c=Math.min(...rs.map(v=>v.r.top)),d=Math.max(...rs.map(v=>v.r.bottom));
+                    return {left:rnd(a),right:rnd(b),width:rnd(b-a),mid:rnd((c+d)/2),height:rnd(d-c),clipRoom:rnd(room),ok};
+                  }
+                  for(const row of out){
+                    const e=candidates.find(el=>pattern[row.key].test(el.innerText));
+                    if(!e)continue;
+                    const label=e.querySelector('.line-item-label'),price=e.querySelector('.line-item-total-price-value'),button=e.querySelector('.line-item-remove-button');
+                    const l=measureText(label),p=measureText(price),b=shown(button)?boxOf(button):null;
+                    const hit=b?document.elementFromPoint((b.left+b.right)/2,(b.top+b.bottom)/2):null;
+                    const onScreen=b&&b.top>=0&&b.bottom<=innerHeight;
+                    row.gap=l&&p?rnd(p.left-l.right):null;
+                    row.dy=l&&p?rnd(p.mid-l.mid):null;
+                    row.toX=b&&p?rnd(b.left-p.right):null;
+                    row.removeVisible=!!b;
+                    row.free=!b||!!(p&&row.toX>=-1&&b.right<=innerWidth+1&&b.left>=-1&&!button.disabled&&(!onScreen||!hit||button.contains(hit)));
+                    row.aligned=!!(p&&l&&l.ok&&p.ok&&row.gap>=-1&&Math.abs(row.dy)<=3&&row.free);
+                  }
+              }
+              return out""",kind,expected,root(kind))
+              log('PROMO ROWS '+kind,result)
+              check(kind+' visible single deduction without intermediate subtotal',bool(result) and all(t['count']==1 and t['noSubtotal'] and t['amount'] and t['fits'] and t.get('aligned',True) for t in result))
+          def receipt(a):
+              stage('customer confirm')
+              js("""const a=document.querySelector('main a.begin-checkout-btn')||[...document.querySelectorAll('main a')].find(e=>e.innerText.trim()==='Zur Kasse');if(!a||new URL(a.href).origin!==location.origin||!['/checkout/confirm','/checkout/register'].includes(new URL(a.href).pathname))throw Error('checkout');const url=a.href;setTimeout(()=>{if(a.isConnected&&a.href===url&&location.pathname==='/checkout/cart')a.click()},100);return true""")
+              checkout_path='/checkout/register' if guest else '/checkout/confirm'
+              wait("location.pathname==="+json.dumps(checkout_path)+"&&document.readyState==='complete'&&!!document.querySelector('main .checkout-aside-summary-list,main .tcinn-ac-mobile-summary-bar')",60)
+              time.sleep(1.2)
+              if not js("return !!document.querySelector('main .tcinn-ac-mobile-summary-bar')?.getClientRects().length"):
+                  def measure_summary():
+                      return js(r"""
+                  const root=document.querySelector('main .checkout-aside-summary-list'), all=[...root.querySelectorAll('dt')],t=e=>e?.textContent.trim().replace(/\s+/g,' ')||'';
+                  const money=e=>{const x=t(e).match(/([\d.]+),(\d{2})\s*€/);return x?Number(x[1].replace(/\./g,'')+x[2]):null};
+                  const sign=e=>/Skonto/i.test(t(e))?'bank':/Scaletta/i.test(t(e))?'x15':/Missoni/i.test(t(e))?'x10':/^5\s*% Rabatt/.test(t(e))?'bonus':'other';
+                  const list=all.filter(e=>e.classList.contains('tcinn-ac-summary-discount')),ship=all.find(e=>t(e).startsWith('Versandkosten')),total=root.querySelector('dd.checkout-aside-summary-total');
+                  const dims=e=>{
+                    if(!e)return null;
+                    const b=e.getBoundingClientRect(),rng=document.createRange();rng.selectNodeContents(e);
+                    const rects=[...rng.getClientRects()].filter(r=>r.width>0&&r.height>0);
+                    const last=Math.max(...rects.map(r=>r.right),b.left),first=Math.min(...rects.map(r=>r.left),b.right);
+                    const other=e.tagName==='DT'?e.nextElementSibling:null;
+                    const partner=other?.getBoundingClientRect();
+                    const label=e===ship?'ship':e===total?'total':e.tagName==='DT'?sign(e):sign(e.previousElementSibling)+'-price';
+                    return [label,Math.round(b.left*10)/10,Math.round(b.right*10)/10,e.scrollWidth,e.clientWidth,getComputedStyle(e).visibility,Math.round(first*10)/10,Math.round(last*10)/10,partner?Math.round((partner.left-last)*10)/10:null,getComputedStyle(e).overflowX];
+                  };
+                  const layout=[...list,ship,total,...list.map(e=>e.nextElementSibling),ship?.nextElementSibling].map(dims);
+                  // Visible text glyph ranges, excluding screen-reader nodes and box-only padding.
+                  const boxOf=e=>e.getBoundingClientRect(),rnd=v=>Math.round(v*10)/10;
+                  function glyphs(e){
+                    const rects=[];if(!e)return rects;
+                    const w=document.createTreeWalker(e,NodeFilter.SHOW_TEXT);
+                    while(w.nextNode()){
+                      const n=w.currentNode,p=n.parentElement;
+                      if(!n.data.trim()||p.closest('.visually-hidden,.sr-only,script,style')||getComputedStyle(p).visibility!=='visible')continue;
+                      const range=document.createRange();range.setStart(n,n.data.search(/\S/));range.setEnd(n,n.data.trimEnd().length);
+                      for(const r of range.getClientRects())if(r.width>0&&r.height>0)rects.push({p,r});
+                    }
+                    return rects;
+                  }
+                  function measureText(e){
+                    const rs=glyphs(e);if(!rs.length)return null;
+                    let ok=true;let room=innerWidth;
+                    for(const {p,r} of rs){
+                      let left=0,right=innerWidth;
+                      for(let a=p;a;a=a.parentElement){
+                        const cs=getComputedStyle(a),b=boxOf(a);
+                        if(cs.opacity==='0'||cs.visibility!=='visible'||cs.display==='none')ok=false;
+                        if(cs.overflowX!=='visible'&&a.clientWidth>0){left=Math.max(left,b.left+a.clientLeft);right=Math.min(right,b.left+a.clientLeft+a.clientWidth)}
+                        if(cs.overflowY!=='visible'&&cs.overflowY!=='auto'&&cs.overflowY!=='scroll'&&a.clientHeight>0&&(r.top<b.top-2||r.bottom>b.bottom+2))ok=false;
+                      }
+                      room=Math.min(room,right-r.right,r.left-left);
+                      if(r.left<left-1||r.right>right+1)ok=false;
+                    }
+                    const a=Math.min(...rs.map(v=>v.r.left)),b=Math.max(...rs.map(v=>v.r.right)),c=Math.min(...rs.map(v=>v.r.top)),d=Math.max(...rs.map(v=>v.r.bottom));
+                    return {left:rnd(a),right:rnd(b),width:rnd(b-a),mid:rnd((c+d)/2),height:rnd(d-c),clipRoom:rnd(room),ok};
+                  }
+                  const container=root.closest('.checkout-aside-summary-list-container');
+                  const end=boxOf(container).right;
+                  const allPrices=[...list.map(e=>e.nextElementSibling),ship?.nextElementSibling,total];
+                  const prices=allPrices.map(e=>{
+                    if(!e)return {ok:false};
+                    const p=measureText(e),l=measureText(e.previousElementSibling),box=boxOf(e);
+                    const key=e===total?'total':e===ship?.nextElementSibling?'ship':sign(e.previousElementSibling);
+                    if(!l||!p)return {key,ok:false};
+                    const outside=rnd(p.right-box.right),gap=rnd(p.left-l.right),dy=rnd(p.mid-l.mid);
+                    const overlaps=glyphs(e.previousElementSibling).some(({r})=>r.right>p.left+1&&r.left<p.right-1&&r.bottom>p.mid-p.height/2+1&&r.top<p.mid+p.height/2-1);
+                    const y=p.mid,x=p.right-2,inside=y>0&&y<innerHeight;
+                    const stack=inside?document.elementsFromPoint(x,y):[];
+                    const covered=inside&&stack.length>0&&!container.contains(stack[0])&&stack[0]!==container;
+                    const priceLines=p.height>1.6*parseFloat(getComputedStyle(e).fontSize);
+                    const ok=p.ok&&l.ok&&!overlaps&&!priceLines&&p.right<=end+1;
+                    return {key,ok,covered,inside,overlaps,dy,gap,priceLines,cell:rnd(box.width),text:p.width,right:p.right,edge:rnd(box.right),outside,boxRoom:rnd(end-p.right),clipRoom:p.clipRoom,overflow:getComputedStyle(e).overflowX};
+                  });
+                  const totals=prices.find(p=>p.key==='total');
+                  const prompts=/bis zum kostenlosen Versand|bis zu 5% Rabatt|sparen mit Banküberweisung|mindestens 250/.test(root.innerText);
+                  const noBars=!document.querySelector('main .ba-goal-track,main .ba-cart-goals,main [data-badart-payment-hint],main [data-badart-checkout-payment-hint]');
+                  return {prices,prompts,noBars,outerRight:rnd(end),layout,viewport:innerWidth,fonts:document.fonts.status,total:money(total),ship:money(ship?.nextElementSibling),discounts:list.map(e=>[sign(e),money(e.nextElementSibling)]),free:!!root.querySelector('.ba-delivery-free'),skin:getComputedStyle(root.closest('.checkout-aside-summary-list-container')).backgroundColor==='rgb(252, 251, 249)'&&list.every(e=>getComputedStyle(e).color==='rgb(33, 92, 58)'),visible:[...list,ship,total].every(e=>e&&e.getBoundingClientRect().width>0&&e.getBoundingClientRect().right<=innerWidth+2&&e.scrollWidth<=e.clientWidth+3&&getComputedStyle(e).visibility==='visible'),goals:document.querySelectorAll('main .ba-cart-goals,main [data-badart-payment-hint],main [data-badart-checkout-payment-hint]').length}""")
+                  wait('document.fonts.status==="loaded"')
+                  js("document.querySelector('main .checkout-aside-summary-list').scrollIntoView({block:'center',behavior:'instant'})")
+                  r=measure_summary()
+                  for sample in range(5):
+                      time.sleep(.65)
+                      nxt=measure_summary()
+                      if r==nxt:break
+                      r=nxt
+                  else:check('stable checkout geometry',False)
+                  require(at(checkout_path))
+                  inspect_rows('checkout',a['discounts'])
+                  log('RECEIPT cents',r)
+                  log('ALIGNMENT',{'total':r['total'],'edge':[p['right'] for p in r['prices'] if p.get('right')],'boxRight':r['outerRight']})
+                  check('same right edge within one pixel',all('right' in p for p in r['prices']) and max(p['right'] for p in r['prices'])-min(p['right'] for p in r['prices'])<=1)
+                  check('checkout totals and earned benefits only',r['skin'] and not r['goals'] and r['noBars'] and not r['prompts'] and r['free']==(a['ship']==0) and r['total']==a['total'] and r['ship']==a['ship'] and sorted(r['discounts'])==sorted(a['discounts']))
+                  check('visible checkout amounts without clipping or overlap',all(p['ok'] and not p['covered'] for p in r['prices']))
+                  check('checkout column alignment and fit',r['visible'] and all(abs(p.get('outside',999))<=1 for p in r['prices']))
+                  check('checkout terms untouched',js("return !document.querySelector('.tcinn-ac-confirm-tos input[type=checkbox]:checked')"))
+                  return
+              js("""const s=document.querySelector('main summary.tcinn-ac-mobile-summary-bar');if(!s||s.parentElement.tagName!=='DETAILS')throw Error('summary');s.scrollIntoView({block:'center'});if(!s.parentElement.open)s.click()""")
+              wait("!!document.querySelector('main details[open] .tcinn-ac-mobile-summary-grandtotal')&&document.querySelector('main details[open] .tcinn-ac-mobile-summary-grandtotal').getClientRects().length>0",30)
+              r=js(r"""
+              const m=document.querySelector('main'),root=m.querySelector('details[open].tcinn-ac-mobile-summary'),t=e=>e?.textContent.trim().replace(/\s+/g,' ')||'';
+              const money=e=>{const x=t(e).match(/([\d.]+),(\d{2})\s*€/);return x?Number(x[1].replace(/\./g,'')+x[2]):null};
+              const all=[...root.querySelectorAll('.tcinn-ac-mobile-summary-totals .tcinn-ac-mobile-summary-row')],sign=e=>/Skonto/i.test(t(e))?'bank':/Scaletta/i.test(t(e))?'x15':/Missoni/i.test(t(e))?'x10':/^5\s*% Rabatt/.test(t(e))?'bonus':'other';
+              const list=all.filter(e=>e.classList.contains('tcinn-ac-summary-discount'));
+              const ship=all.find(e=>t(e).startsWith('Versandkosten'));
+              return {skin:getComputedStyle(root.querySelector('.tcinn-ac-mobile-summary-totals')).backgroundColor==='rgb(252, 251, 249)'&&list.every(e=>getComputedStyle(e).color==='rgb(33, 92, 58)'),goals:m.querySelectorAll('.ba-cart-goals,.ba-goal-track,[data-badart-payment-hint],[data-badart-checkout-payment-hint]').length,
+              total:money(root.querySelector('.tcinn-ac-mobile-summary-grandtotal')),ship:money(ship),free:!!m.querySelector('.ba-delivery-free'),
+              discounts:list.map(e=>[sign(e),money(e.lastElementChild)]),visible:[...list,ship,root.querySelector('.tcinn-ac-mobile-summary-grandtotal')].every(e=>e&&e.getBoundingClientRect().width>0&&e.getBoundingClientRect().right<=innerWidth+2&&e.scrollWidth<=e.clientWidth+3&&getComputedStyle(e).visibility==='visible'),
+              prompts:/bis zum kostenlosen Versand|bis zu 5% Rabatt|sparen mit Banküberweisung/.test(t(root))}""")
+              require(at(checkout_path))
+              inspect_rows('checkout',a['discounts'])
+              check('checkout terms untouched',js("""return !document.querySelector('.tcinn-ac-confirm-tos input[type=checkbox]:checked')"""))
+              log('RECEIPT cents',r)
+              check('confirmed checkout skin',r['skin'])
+              check('checkout only actual benefits',r['goals']==0 and not r['prompts'] and r['visible'] and r['free']==(a['ship']==0) and sorted(r['discounts'])==sorted(a['discounts']) and r['total']==a['total'] and r['ship']==a['ship'])
+          def agree(x,y):
+              check('identical amounts and benefits in both carts',all(x[k]==y[k] for k in ('total','ship','goals','hint','hints')) and sorted(x['discounts'])==sorted(y['discounts']))
+
+          originals={}
+          saved=None
+          changed=False
+          def rows():
+              require(at('/checkout/cart'))
+              return js(r"""
+              return [...document.querySelectorAll('main .line-item-product.is-default')].map(e=>{
+                const v=e.querySelector('.line-item-total-price-value')?.textContent.match(/([\d.]+),(\d{2})\s*€/);
+                const a=e.querySelector('a.line-item-label,a.line-item-img-link,a[href*="badart-shop.de/"]');
+                const i=e.querySelector('input[name=quantity]');
+                const id=[e.querySelector('.line-item-remove-button')?.form?.action,i?.form?.action].map(v=>v?.split('/').pop()).find(v=>v&&/^[a-f0-9]{32}$/.test(v))||'';
+                return {id,known:/FROST|Scaletta|Missoni|Gessi/i.test(e.innerText),amt:v?Number(v[1].replace(/\./g,'')+v[2]):null,n:Number(i?.defaultValue),url:a?.href||''}
+              })""")
+          def snapshot():
+              require(at('/checkout/cart'))
+              wait('document.readyState==="complete" && document.fonts.status==="loaded"')
+              if not rows():
+                  require(js("return !!document.querySelector('main')&&!document.querySelector('main .line-item-product')&&/Warenkorb (ist )?(?:noch |aktuell |momentan |derzeit )?leer/i.test(document.body.innerText)"))
+                  return None
+              a=settled(M)
+              require(a['pay'] in (PP,BANK))
+              return (sorted((x['id'],x['amt'],x['n']) for x in rows()),sorted(a['discounts']),a['pay'],a['total'],a['ship'])
+          def verify(k,pay,count,cs,units=1):
+              stage('verify '+k+' '+pay+' '+','.join(cs))
+              def ready(a):
+                  return a['pay']==pay and len(a['items'])==count and sum(e[0] for e in a['items'])==count+units-1 and ('bank' in dict(a['discounts']))==(pay==BANK) and sorted(c for c,v in a['discounts'] if c in ('x10','x15'))==sorted(cs)
+              try:a=settled(k,ready)
+              except TimeoutException:
+                  log('unsettled',readcart(k));raise
+              log('RESULT cents',a)
+              inspect_rows(k,a['discounts'])
+              require(at('/checkout/cart'))
+              g=sum(e[1] for e in a['items'])
+              dct=dict(a['discounts'])
+              check(k+' matching design',a['skin'])
+              check(k+' no overflow and panel order',a['fit'] and a['order'] and a['weight'] and a['n']==1)
+              if k==O:check('mini DE selector',a['selector'] and a['de'])
+              check(k+' balance',g-sum(v for _,v in a['discounts'])+a['ship']==a['total'])
+              check(k+' skonto single display',a['hints']==int(pay==PP) and (dct.get('bank') if pay==BANK else a['hint'])==(g*3+50)//100)
+              x10=(12900+(10000 if count in (3,5) else 0)+(234365 if count==5 else 0)+5)//10
+              x15=(149226*units*15+50)//100
+              expected={c:{'x10':x10,'x15':x15}[c] for c in cs}
+              eligible=g-sum(expected.values())
+              if eligible>=500000:expected['bonus']=(g*5+50)//100
+              if pay==BANK:expected['bank']=(g*3+50)//100
+              check(k+' exact coupon allocation',sorted(a['discounts'])==sorted([list(x) for x in expected.items()]))
+              note=js(r"""const items=[...document.querySelectorAll(arguments[0]+' .ba-goal')];return items.map(e=>e.innerText.replace(/\s+/g,' ').trim())""",root(k))
+              log('BENEFITS '+k,note)
+              if 'bonus' in expected:
+                  check(k+' earned discount replaces savings note',len(note)==2 and '5% Bestellwertrabatt' in note[1] and 'mindestens' not in note[1])
+              elif eligible<500000:
+                  rest=f'{(500000-eligible)/100:,.2f}'.translate(str.maketrans('.,',',.'))
+                  check(k+' new savings wording',len(note)==2 and note[1]==f'Noch {rest} € bis zu 5% Rabatt Sie sparen dann mindestens 250 €.')
+              check(k+' DE shipping',a['ship']==(0 if g>=200000 else 1750))
+              targets=[['ship',True,200000-g,g/2000,False] if g<200000 else ['ship',False,None,0,True]]
+              targets.append(['bonus',False,expected['bonus'],0,True] if 'bonus' in expected else ['bonus',True,500000-eligible,eligible/5000,False])
+              check(k+' threshold figures and widths',len(a['goals'])==2 and all(x[:3]==y[:3] and abs(min(x[3],99.5)-y[3])<.02 and x[4]==y[4] for x,y in zip(targets,a['goals'])))
+              return a
+          def nav_metrics(name,i):
+              wait('document.readyState==="complete" && performance.getEntriesByType("navigation").length===1 && performance.getEntriesByType("navigation")[0].loadEventEnd>0',35)
+              timing=js(r"""
+                const nav=performance.getEntriesByType('navigation')[0], paint=performance.getEntriesByName('first-contentful-paint')[0];
+                const round=t=>Number.isFinite(t)?Math.round(t):null;
+                const nums={firstByte:round(nav.responseStart),requestToByte:round(nav.responseStart-nav.requestStart),html:round(nav.responseEnd),interactive:round(nav.domInteractive),dom:round(nav.domContentLoadedEventEnd),load:round(nav.loadEventEnd),fcp:round(paint?.startTime),connect:round(nav.connectEnd-nav.connectStart),redirects:nav.redirectCount};
+                const assets=performance.getEntriesByType('resource').filter(a=>a.startTime<nav.loadEventEnd&&a.responseEnd<=nav.loadEventEnd+2);
+                nums.resources=assets.length;
+                nums.last=assets.sort((a,b)=>b.responseEnd-a.responseEnd).slice(0,3).map(a=>[a.initiatorType,new URL(a.name,location.href).origin===location.origin,round(a.startTime),round(a.duration),round(a.responseEnd)]);
+                return nums""")
+              if js("return window.PerformanceObserver?.supportedEntryTypes?.includes('largest-contentful-paint')===true"):
+                  timing['lcp']=d.execute_async_script("""const done=arguments[arguments.length-1], times=[];const o=new PerformanceObserver(l=>l.getEntries().forEach(x=>times.push(Math.round(x.startTime))));o.observe({type:'largest-contentful-paint',buffered:true});setTimeout(()=>{o.disconnect();done(times.length?Math.max(...times):null)},250)""")
+              log('PERF navigation',{'view':name,'sample':i,**timing})
+              external=js(r"""
+                const n=performance.getEntriesByType('navigation')[0];
+                const clean=(p)=>p.split('/').map(x=>/^[A-Za-z0-9._-]{1,65}$/.test(x)&&!/[0-9a-f]{24,}/i.test(x)&&!/\d{8,}/.test(x)?x:(x?'[redacted]':'')).join('/');
+                const R=v=>Number.isFinite(v)?Math.round(v):null;
+                const rec=(e)=>{
+                  const u=new URL(e.name,location.href);
+                  const elem=[...document.scripts].find(s=>s.src===e.name);
+                  return {host:u.hostname,path:e.initiatorType==='script'||/\.js$/i.test(u.pathname)?clean(u.pathname):null,
+                    type:e.initiatorType,start:R(e.startTime),end:R(e.responseEnd),duration:R(e.duration),transfer:e.transferSize,
+                    timingFieldsAvailable:e.responseStart>0,async:elem?elem.async:null,defer:elem?elem.defer:null,
+                    beforeLoad:e.startTime<=n.loadEventEnd&&e.responseEnd<=n.loadEventEnd+2,deltaToLoad:R(n.loadEventEnd-e.responseEnd)};
+                };
+                const ext=performance.getEntriesByType('resource').filter(e=>{try{return ['http:','https:'].includes(new URL(e.name,location.href).protocol)&&new URL(e.name,location.href).origin!==location.origin}catch{return false}});
+                const scripts=[...document.scripts].filter(s=>{try{return s.src&&new URL(s.src,location.href).origin!==location.origin}catch{return false}}).map(s=>{const u=new URL(s.src,location.href);return {host:u.hostname,path:clean(u.pathname),async:s.async,defer:s.defer,type:s.type||'classic'}});
+                return {load:R(n.loadEventEnd),resources:ext.map(rec).sort((a,b)=>b.end-a.end),declaredScripts:scripts};
+              """)
+              log('PERF external diagnostic',{'view':name,'sample':i,**external})
+              check('valid navigation metrics',timing['firstByte']>0 and timing['load']>=timing['firstByte'])
+          def screen(name,i):
+              nav_metrics(name,i)
+              state=js(r"""
+              const m=document.querySelector('main'),all=s=>[...document.querySelectorAll(s)],menu=all('header .navigation-flyout img.navigation-flyout-category-image-media');
+              const visible=e=>e.getClientRects().length&&getComputedStyle(e).visibility==='visible';
+              const paths=new Set(menu.map(e=>e.currentSrc||e.src)),assets=performance.getEntriesByType('resource');
+              const t=e=>e.textContent.replace(/\s+/g,' ').trim();
+              const start=performance.getEntriesByName('badart-summary-first-pass')[0]?.startTime,nav=performance.getEntriesByType('navigation')[0];
+              return {firstPass:Math.round(start||0),ahead:Math.round(nav.domContentLoadedEventEnd-(start||0)),width:innerWidth,excess:Math.max(0,document.documentElement.scrollWidth-innerWidth),menu:menu.length,lazy:menu.filter(e=>e.loading==='lazy').length,menuRequests:assets.filter(e=>paths.has(e.name)).length,images:assets.filter(e=>e.initiatorType==='img').length,marker:[...document.scripts].some(s=>s.textContent.includes('cart standard delivery notice | scoped')),blue:all('.alert-info,[title="Die Versandart wurde automatisch geändert!"]').filter(e=>visible(e)&&(/Versandart/.test(t(e))||e.title?.includes('Versandart'))).length,errors:all('main .alert-danger').filter(visible).length,total:!!m.querySelector('dd.checkout-aside-summary-total,.tcinn-ac-mobile-summary-grandtotal'),terms:!!m.querySelector('.tcinn-ac-confirm-tos input[type=checkbox]:checked')};
+              """)
+              log('PERF view '+name,state)
+              timings=js(r"""
+              const entries=performance.getEntriesByType('resource'),nav=performance.getEntriesByType('navigation')[0];
+              const menu=new Set(Array.from(document.querySelectorAll('header .navigation-flyout img.navigation-flyout-category-image-media'),n=>n.currentSrc||n.src));
+              const last={};
+              for(const e of entries){
+               if(e.startTime>nav.loadEventEnd)continue;
+               const u=new URL(e.name,location.href),own=u.origin===location.origin;
+               const key=menu.has(e.name)?'menu':e.name.includes('/widgets/account/address-manager')?'address':!own?'external':e.initiatorType==='img'?'image':e.initiatorType==='script'?'js':e.initiatorType==='xmlhttprequest'?'xhr':e.initiatorType==='link'?'link':'other';
+               const t=last[key]||[0,99999,0,0,0]; t[0]++;t[1]=Math.min(t[1],Math.round(e.startTime));t[2]=Math.max(t[2],Math.round(e.responseEnd));t[3]=Math.max(t[3],Math.round(e.duration));t[4]+=e.transferSize>0?1:0;last[key]=t;
+              }
+              return last;""")
+              log('PERF groups '+name,timings)
+              extra=js(r"""
+              const nav=performance.getEntriesByType('navigation')[0];
+              const resources=performance.getEntriesByType('resource').filter(e=>e.startTime<nav.loadEventEnd);
+              const names=new Set(Array.from(document.scripts,s=>s.src));
+              const details=[];
+              for(const e of resources){
+               const u=new URL(e.name,location.href);
+               if(u.origin!==location.origin||!/^\/theme\/[a-f0-9]{32}\/js\/[a-z0-9_.-]+\/[a-z0-9_.-]+\.js$/i.test(u.pathname)||names.has(e.name))continue;
+               details.push([u.pathname.split('/js/')[1],Math.round(e.startTime),Math.round(e.duration),Math.round(e.responseEnd),e.initiatorType,e.transferSize>0]);
+              }
+              const marks=performance.getEntriesByType('mark').filter(e=>/^badart-(?:summary-first-pass|address-start|address-end|assets-ready)$/.test(e.name)).map(e=>[e.name,Math.round(e.startTime)]);
+              const addr=document.querySelector('main select[id^=badart-shipping-address-]');
+              const head=[...document.scripts].find(s=>s.src.includes('/js/storefront/storefront.js'));
+              const hints=Array.from(document.querySelectorAll('link[data-ba-checkout-asset]'),el=>el.href);
+              const timing=hints.map(h=>resources.filter(r=>r.name===h));
+              const preload={count:hints.length,started:timing.filter(x=>x.length).length,loaded:timing.filter(x=>x.some(r=>r.responseEnd>0)).length,repeat:timing.filter(x=>x.filter(r=>r.transferSize>0).length>1).length,bad:timing.filter(x=>x.some(r=>r.responseStatus>=400)).length,first:Math.round(Math.min(...timing.flat().map(x=>x.startTime),nav.loadEventEnd)),last:Math.round(Math.max(...timing.flat().map(x=>x.responseEnd),0))};
+              const testStyles=Array.from(document.querySelectorAll('style')).filter(s=>s.textContent.includes('body.ba-smart-test')).length;
+              const cssAddress=document.getElementById('badart-payment-style-v4')?.textContent.includes('main .badart-main-country{grid-template-columns');
+              const cols=addr?getComputedStyle(addr.closest('.badart-main-country')).gridTemplateColumns.split(' ').length:0;
+              const groups=!!document.querySelector('.col-huebert-attributes'),palette=!!document.getElementById('ba-test-cart-attributes-style');
+              return {testStyles,cssAddress,cols,groups,palette,preload,type:nav.type,head:head?.defer,marks,addr:!!addr&&!addr.disabled&&!!addr.value,details};
+              """)
+              extra['chunks']=len(extra.pop('details'))
+              log('PERF assets '+name+' '+str(i),extra)
+              check('cart and checkout scoped styles '+name,extra['cssAddress'] and extra['testStyles']==0 and (extra['groups'] or not extra['palette']))
+              if name=='cart':check('responsive address layout',extra['cols']==(1 if TARGET=='iphone' else 2))
+              p=extra['preload']
+              check('no speculative preload '+name,p['count']==0 and not any(m[0]=='badart-assets-ready' for m in extra['marks']))
+              if name=='cart':check('confirmed address selector',extra['addr'])
+              check('summary prepared before DOM ready '+name,0<state['firstPass'] and state['ahead']>=0)
+              check('LIVE version and no blue shipping warning '+name,state['marker'] and not state['blue'])
+              check('viewport and no errors '+name,state['excess']<=2 and not state['errors'] and not state['terms'] and state['total'])
+          def perf_checks():
+              for i in range(1,6 if TARGET=="safari" else 4):
+                  stage('cart layout and timing '+str(i))
+                  require(at('/checkout/cart'))
+                  a=verify(M,BANK,5,['x10','x15'])
+                  screen('cart',i)
+                  stage('checkout layout and timing '+str(i))
+                  receipt(a)
+                  screen('checkout',i)
+                  nav(CART)
+                  b=settled(M)
+                  agree(a,b)
+                  require(not guest or b['total']==140202)
+          def test():
+              global saved
+              nav(CART)
+              saved=snapshot()
+              log('FIXTURE comparison',{'exists':saved is not None,'matchesHistoricTotal':bool(saved and saved[3:]==(702225,0)),'itemCount':len(saved[0]) if saved else 0,'samePayment':bool(saved and saved[2]==BANK)})
+              require(saved is not None and saved[2]==BANK and len(saved[0])==5 and saved[3:]==(702225,0) and all(n==1 for i,v,n in saved[0]))
+              require(sorted(k for k,v in saved[1])==['bank','bonus','x10','x15'])
+              try:perf_checks()
+              finally:
+                  nav(CART)
+                  wait(lambda:len(rows())==5)
+                  require(snapshot()==saved)
+                  report('UNCHANGED read-only customer basket verified by item IDs, quantities, discounts, payment and totals')
+          original=None
+          guest=os.environ['QA_MODE']=='guest'
+          try:
+              stage('protected test credentials available')
+              require(BASE=='https://www.badart-shop.de' and TARGET in ('safari','iphone'))
+              import hashlib
+              stage('dedicated QA customer only')
+              if guest:require(not email and not password)
+              else:require(email and password and hashlib.sha256(email.strip().lower().encode()).hexdigest()=='8542057f5b924925fb2f95fd7e125c6a02475d18fb533253af24d85fc5e457f2')
+              stage('native Safari driver')
+              import subprocess
+              from selenium import webdriver
+              from selenium.webdriver.safari.service import Service
+              if TARGET=='safari':
+                  stage('native desktop Safari on macOS')
+                  d=create_driver()
+              else:
+                  with open('mobile-capabilities.json') as infile:caps=json.load(infile)
+                  udid=caps['appium:udid']
+                  for attempt in range(3):
+                      service=Service()
+                      try:
+                          options=webdriver.SafariOptions()
+                          for key,val in {'platformName':'iOS','safari:useSimulator':True,'safari:deviceUDID':udid,'safari:deviceName':caps['appium:deviceName'],'safari:platformVersion':caps['appium:platformVersion']}.items():
+                              options.set_capability(key,val)
+                          d=webdriver.Safari(options=options, service=service)
+                          require('iPhone' in js('return navigator.userAgent'),'native iPhone')
+                          break
+                      except WebDriverException as e:
+                          log('STARTUP',{'attempt':attempt+1,'type':type(e).__name__,'timeout':'timed out' in str(e).lower()})
+                          try:
+                              if d is not None:d.quit()
+                              else:service.stop()
+                          except Exception:pass
+                          d=None
+                          if attempt==2:raise
+                          stage('restart selected simulator before navigating')
+                          for params in [['shutdown',udid],['boot',udid],['bootstatus',udid,'-b']]:
+                              subprocess.run(['xcrun','simctl']+params,check=True,timeout=300)
+                          time.sleep(8)
+              c=d.capabilities
+              log('browser',{k:safe_text(c.get(k,'unknown')) for k in ('browserName','browserVersion','platformName','platformVersion')})
+              check('native Safari browser',c.get('browserName','').lower()=='safari')
+              if TARGET=='iphone':check('native iOS simulator',str(c.get('platformName','')).lower()=='ios')
+              else:
+                  d.set_window_size(1366,950)
+                  import platform
+                  require(platform.system()=='Darwin' and c.get('browserName','').lower()=='safari')
+                  log('macOS',platform.mac_ver()[0])
+              d.set_script_timeout(8)
+              d.set_page_load_timeout(65)
+              stage('secure shop')
+              go('/account/login')
+              require(js("return /iPhone/.test(navigator.userAgent)&&innerWidth<510" if TARGET=='iphone' else "return /Macintosh/.test(navigator.userAgent)&&innerWidth>=900"))
+              log('Viewport',js('return [innerWidth,innerHeight]'))
+              consent()
+              if guest:raise RuntimeError('signed QA only')
+              else:
+                  sign_in()
+                  email=password=None
+                  test()
+          except Exception as exc:
+              import traceback
+              report('INCOMPLETE',step,type(exc).__name__,*[f.lineno for f in traceback.extract_tb(exc.__traceback__) if f.filename=='<stdin>'])
+              issues.append('incomplete')
+          finally:
+              if d:
+                  try:d.quit()
+                  except Exception:pass
+          report('Checks passed',len(passed),'issues',len(issues))
+          if issues:raise SystemExit(1)
+          report('GUEST_CART_SAFARI_PASS' if guest else 'SIGNED_CART_SAFARI_PASS')
+          PY
+      - name: Stop simulator
+        if: always() && matrix.target == 'iphone'
+        run: xcrun simctl shutdown all || true
