@@ -1,0 +1,160 @@
+name: BADART TUBES native image tiles - Safari QA
+on:
+  push:
+    branches: ['qa/tubes-color-tiles-safari-2026-12-27']
+    paths: ['.github/workflows/tubes-color-tiles-safari.yml']
+permissions:
+  contents: read
+jobs:
+  measure:
+    if: github.repository == 'badartshoptest/badart-browser-checks' && github.event.repository.private == false && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && github.ref == 'refs/heads/qa/tubes-color-tiles-safari-2026-12-27'
+    name: Safari LIVE ${{ matrix.target }}
+    runs-on: macos-15-intel
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        target: [safari, iphone]
+    concurrency:
+      group: badart-tubes-color-tiles-${{ matrix.target }}
+      cancel-in-progress: false
+    env:
+      TARGET: ${{ matrix.target }}
+      CONSENT: necessary
+      IOS_BACKEND: native
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.13'
+      - name: Pinned dependencies and mechanism tests
+        run: |
+          python -m pip install --disable-pip-version-check -r requirements.txt
+          python -m unittest -v test_mechanism
+          sudo /usr/bin/safaridriver --enable
+      - name: Prepare native iPhone simulator
+        if: matrix.target == 'iphone'
+        timeout-minutes: 9
+        run: python mobile_setup.py
+      - name: Check all eleven native TUBES tiles and measure Safari
+        run: |
+          python -u - <<'PY'
+          import os, json, statistics, re
+          from urllib.parse import urlsplit, unquote
+          from selenium.webdriver.support.ui import WebDriverWait
+          from check_shop import create_driver, TARGET, safe_text
+          BASE = 'https://www.badart-shop.de/'
+          PAIRS = dict(zip('C0 C1 C2 C3 G0 G1 G2 G3 G5 Farbkarte Galvanik-Farbkarte'.split(),'40537a1bdb1f0811d3411ea748705aed aeb170d8ec2fe6b04f1e9d29f8a7e16d 09f3b112ec89729aefaef979e22c61ed 8b8fe4b80996c9e83fc96bce8d4fd561 b16dc5ee3cb98c3f91e605a43f23d332 a9e870e280bfc76f3acad93709e551f8 986d3ef67566a9ad153f02c22f7acceb 21e6ef75bd69159c60b0144837242e67 d43881ea01054f0301f6b4abc06212d3 7f6e7b6f557025ec545cd1cf26be5751 df249edb1bfb63038747394b9527e3cf'.split()))
+          PAGES = [
+           ('SMART K','tubes-radiatori-smart-k-elektrischer-handtuchwaermer-mit-design-verschlusskappe-und-standard-halterung-breite-40cm-hoehe-77-9cm-lackiert-nach-kategorie-c0-sm15kel-080040t5st-c0',list(PAIRS)[:9],'G2'),
+           ('BASICS 14','tubes-radiatori-basics-14-handtuchhaken-fuer-bath-14-handtuchwaermer-lackiert-nach-tubes-farbkarte-za14-ap-div',list(PAIRS)[9:],'Galvanik-Farbkarte')]
+          d=create_driver()
+          d.set_page_load_timeout(55)
+          if TARGET=='safari': d.set_window_size(1440,1000)
+          wait=WebDriverWait(d,25)
+          LABELS=['Nur erforderliche Cookies','Nur notwendige Cookies','Nur technisch notwendige Cookies']
+          def count(labels):
+              return d.execute_script("""return [...document.querySelectorAll('button')].filter(e=>e.getClientRects().length&&getComputedStyle(e).visibility==='visible'&&!e.disabled&&arguments[0].includes(e.innerText.trim())).length;""",labels)
+          def click_exact(labels):
+              return d.execute_script("""const matches=[...document.querySelectorAll('button')].filter(e=>e.getClientRects().length&&getComputedStyle(e).visibility==='visible'&&!e.disabled&&arguments[0].includes(e.innerText.trim()));if(matches.length!==1)return false;matches[0].click();return true;""",labels)
+          def necessary_only():
+              wait.until(lambda _:count(['Datenschutzeinstellungen'])==1)
+              assert click_exact(['Datenschutzeinstellungen'])
+              wait.until(lambda _:d.execute_script("return document.querySelectorAll('input[aria-label^=\"cookie-group-switch-\"]').length>=7"))
+              groups=d.execute_script("""const g=[...document.querySelectorAll('input[aria-label^="cookie-group-switch-"]')];return [g.length,g.filter(b=>b.checked&&b.disabled&&b.getAttribute('aria-label')==='cookie-group-switch-funktionale').length,g.filter(b=>b.checked&&!b.disabled).length,g.filter(b=>b.checked).length];""")
+              assert groups==[7,1,0,1], 'Necessary-only consent not verified'
+              wait.until(lambda _:count(LABELS)==1)
+              assert click_exact(LABELS)
+              wait.until(lambda _:count(LABELS)==0)
+              print('Verified necessary-only consent',flush=True)
+          def open_product(path):
+              d.get(BASE+path)
+              assert urlsplit(d.current_url).hostname=='www.badart-shop.de'
+              assert not any(x in (d.title or '').lower() for x in ('access denied','forbidden','captcha','just a moment'))
+              wait.until(lambda _:d.execute_script("const n=performance.getEntriesByType('navigation')[0];return !!(n&&n.loadEventEnd&&document.querySelector('h1.product-detail-name')&&document.querySelector('.product-detail-price'));"))
+          def inspect(codes):
+              ids=[PAIRS[x] for x in codes]
+              return d.execute_script(r"""
+                const expected=new Set(arguments[0]);
+                const q=(s,r=document)=>[...r.querySelectorAll(s)];
+                const norm=s=>(s||'').trim();
+                const available=new Set(norm(document.getElementById('ba-available-options')?.getAttribute('data-ready')).split(/\s+/).filter(Boolean));
+                const delivery=document.querySelector('.product-detail-buy .product-detail-delivery-information .delivery-information');
+                const selectedReady=!!(delivery&&delivery.classList.contains('delivery-available')&&/sofort\s+verfügbar/i.test(delivery.innerText)&&!/nicht\s+sofort\s+verfügbar/i.test(delivery.innerText));
+                const indicator=delivery?.querySelector('.delivery-status-indicator');
+                const groups=q('.product-detail-configurator .ba-native-swatch').filter(g=>q('input[type=radio]',g).some(r=>expected.has(r.value)));
+                const options=groups.flatMap(g=>q('input[type=radio]',g)).map(r=>{
+                  const l=r.nextElementSibling;
+                  if(!l?.matches('label.product-detail-configurator-option-label'))return {id:r.value,invalid:true};
+                  const b=l.getBoundingClientRect(), i=l.querySelector('img.product-detail-configurator-option-image');
+                  const ib=i?.getBoundingClientRect();
+                  const dot=l.querySelector('.ba-native-stock');
+                  const want=!r.disabled&&(r.defaultChecked?selectedReady:available.has(r.value)&&r.classList.contains('is-combinable'));
+                  const got=!!(dot&&dot.getBoundingClientRect().width>=7&&dot.getBoundingClientRect().height>=7&&getComputedStyle(dot).visibility==='visible');
+                  return {id:r.value,checked:r.checked,combinable:r.classList.contains('is-combinable'),disabled:r.disabled,title:l.title,media:l.classList.contains('is-display-media'),w:Math.round(b.width),h:Math.round(b.height),x:b.left,right:b.right,radius:getComputedStyle(l).borderTopLeftRadius,src:i?.currentSrc||i?.src||'',loaded:!!(i?.complete&&i.naturalWidth>0),iw:ib?.width||0,ih:ib?.height||0,want,got};
+                });
+                const n=performance.getEntriesByType('navigation')[0], p=performance.getEntriesByType('paint').find(e=>e.name==='first-contentful-paint');
+                return {sku:norm(document.querySelector('.product-detail-ordernumber')?.innerText),viewport:innerWidth,docWidth:document.documentElement.clientWidth,groups:groups.length,options,custom:q('button.ba-color,button.ba-ms-tile').length,delivery:{present:!!delivery,ready:selectedReady,nativeReady:!!indicator?.classList.contains('bg-success'),legacy:!!document.getElementById('ba-delivery-126')||q('script[src]').some(x=>x.src.includes('ba-time-126'))},ms:n?{ttfb:Math.round(n.responseStart-n.startTime),domReady:Math.round(n.domContentLoadedEventEnd-n.startTime),load:Math.round(n.loadEventEnd-n.startTime),fcp:p?Math.round(p.startTime):null,origin:performance.timeOrigin}:null};
+              """,ids)
+          def scroll_group(codes):
+              ids=[PAIRS[x] for x in codes]
+              d.execute_script("""const g=[...document.querySelectorAll('.product-detail-configurator .ba-native-swatch')].find(x=>[...x.querySelectorAll('input[type=radio]')].some(r=>arguments[0].includes(r.value)));g?.scrollIntoView({block:'center',inline:'nearest'});""",ids)
+          def validate(codes):
+              wait.until(lambda _:inspect(codes)['groups']>0)
+              scroll_group(codes)
+              wait.until(lambda _:len(inspect(codes)['options'])==len(codes) and all(o.get('loaded') for o in inspect(codes)['options']))
+              state=inspect(codes)
+              print('DIAGNOSTIC',TARGET,json.dumps(state,ensure_ascii=False,sort_keys=True),flush=True)
+              assert state['groups']==1 and state['custom']==0
+              assert {o['id'] for o in state['options']}=={PAIRS[k] for k in codes}
+              assert sum(o['checked'] for o in state['options'])==1
+              assert state['delivery']['present'] and not state['delivery']['legacy'] and state['delivery']['ready']==state['delivery']['nativeReady']
+              for code in codes:
+                  o=next(x for x in state['options'] if x['id']==PAIRS[code])
+                  basename=unquote(urlsplit(o['src']).path).rsplit('/',1)[-1]
+                  assert re.match(r'^BADART-TUBES-'+re.escape(code)+r'(?=[_.-])',basename),('Wrong image',code,o)
+                  if code=='Farbkarte': assert not basename.startswith('BADART-TUBES-Galvanik-Farbkarte')
+                  assert o['media'] and o['loaded'] and o['iw']>0 and o['ih']>0
+                  assert o['w']==o['h']==(46 if TARGET=='iphone' else 52),('Incorrect tile dimensions',code,o)
+                  assert o['x']>=-1 and o['right']<=state['docWidth']+1,('Tile is outside viewport',code,o)
+                  assert o['want']==o['got'],('Stock marker differs',code,o)
+              return state
+          results=[]
+          try:
+              print('Environment',json.dumps({k:safe_text(d.capabilities.get(k,'not reported')) for k in ('browserName','browserVersion','platformName','platformVersion')}),flush=True)
+              assert str(d.capabilities.get('browserName','')).lower()=='safari'
+              if TARGET=='iphone': assert str(d.capabilities.get('platformName','')).lower()=='ios'
+              open_product(PAGES[0][1]); necessary_only()
+              for name,path,codes,target in PAGES:
+                  samples=[]; seen=set()
+                  for i in range(3):
+                      open_product(path)
+                      if count(LABELS)>0: necessary_only()
+                      state=validate(codes)
+                      assert state['ms']['origin'] not in seen; seen.add(state['ms']['origin'])
+                      samples.append(state['ms'])
+                      print('SAMPLE',TARGET,name,i+1,json.dumps(state['ms']),flush=True)
+                  before=state['sku']
+                  target_id=PAIRS[target]
+                  clicked=d.execute_script("""const r=[...document.querySelectorAll('.product-detail-configurator .ba-native-swatch input[type=radio]')].find(r=>r.value===arguments[0]&&!r.disabled&&!r.checked&&r.classList.contains('is-combinable'));if(!r?.nextElementSibling?.matches('label.product-detail-configurator-option-label'))return false;r.nextElementSibling.click();return true;""",target_id)
+                  assert clicked,('Target variant not selectable',name,target)
+                  wait.until(lambda _:inspect(codes)['sku'] not in ('',before) and any(o.get('checked') and o['id']==target_id for o in inspect(codes)['options']))
+                  after=validate(codes)
+                  assert after['sku']!=before
+                  med={k:round(statistics.median([s[k] for s in samples if s[k] is not None])) if any(s[k] is not None for s in samples) else None for k in ('ttfb','domReady','load','fcp')}
+                  result={'article':name,'tiles':len(codes),'tileSize':after['options'][0]['w'],'stockDots':sum(x['got'] for x in after['options']),'expectedStockDots':sum(x['want'] for x in after['options']),'variantBefore':before,'variantAfter':after['sku'],'medians':med,'samples':samples}
+                  results.append(result)
+                  print('TUBES-PASS',TARGET,json.dumps(result,ensure_ascii=False,sort_keys=True),flush=True)
+              with open(os.environ['GITHUB_STEP_SUMMARY'],'a',encoding='utf-8') as out:
+                  print('### Native TUBES image association and variant switching: PASS ('+TARGET+')',file=out)
+                  print('| Article | Correct images | Tile pixels | Variant switching | Green stock marks (expected/actual) | Median load ms (3) |',file=out)
+                  print('|---|---:|---:|---|---:|---:|',file=out)
+                  for r in results:
+                      print(f"| {r['article']} | {r['tiles']} | {r['tileSize']} | {r['variantBefore']} → {r['variantAfter']} | {r['expectedStockDots']}/{r['stockDots']} | {r['medians']['load']} |",file=out)
+          finally:
+              d.quit()
+          PY
