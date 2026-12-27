@@ -1,4 +1,4 @@
-name: BADART LIVE native Safari - external-domain A/B
+name: BADART LIVE native Safari - JavaScript and AJAX trace
 on:
   push:
     branches: ['qa/menu-images-ab-2026-12-27']
@@ -634,6 +634,15 @@ jobs:
               }
               return last;""")
               log('PERF groups '+name,timings)
+              trace=js(r"""
+                const n=performance.getEntriesByType('navigation')[0],r=v=>Math.round(v||0);
+                const clean=x=>{try{const u=new URL(String(x),location.href);if(u.origin!==location.origin)return null;return u.pathname.split('/').map(s=>!s?'':/^[A-Za-z0-9._-]{1,100}$/.test(s)&&!/[0-9a-f]{24,}|\d{8,}/i.test(s)?s:'[id]').join('/')}catch{return null}};
+                const entries=performance.getEntriesByType('resource').flatMap(e=>{const p=clean(e.name);return p&&['script','xmlhttprequest','fetch'].includes(e.initiatorType)?[{path:p,kind:e.initiatorType,start:r(e.startTime),end:r(e.responseEnd),duration:r(e.duration),request:r(e.requestStart),firstByte:r(e.responseStart),transfer:e.transferSize,status:e.responseStatus||null}]:[]});
+                const flags=['ajax-shipping-country-id','badart-summary-first-pass','address-manager','MutationObserver','setTimeout','badart-payment-choice'];
+                const scripts=[...document.scripts].map((s,i)=>s.src?{i,src:clean(s.src),async:s.async,defer:s.defer,type:s.type||'classic'}:{i,inline:true,length:s.textContent.length,flags:flags.filter(f=>s.textContent.includes(f))}).filter(s=>s.src||s.flags?.length);
+                return {load:r(n.loadEventEnd),interactive:r(n.domInteractive),dom:r(n.domContentLoadedEventEnd),entries,scripts};
+              """)
+              log('NATIVE_SCRIPT_TRACE',{'view':name,'sample':i,**trace})
               extra=js(r"""
               const nav=performance.getEntriesByType('navigation')[0];
               const resources=performance.getEntriesByType('resource').filter(e=>e.startTime<nav.loadEventEnd);
@@ -792,7 +801,7 @@ jobs:
           probe_pid=$!
           cleanup() { restore_hosts; kill "$probe_pid" 2>/dev/null || true; }
           trap cleanup EXIT
-          for variant in C_fonts; do
+          for variant in A; do
             restore_hosts
             if [ "$variant" = B_trusted ]; then
               printf '\n127.0.0.1 widgets.trustedshops.com customer-data-api.trstd-login.trustedshops.com\n::1 widgets.trustedshops.com customer-data-api.trstd-login.trustedshops.com\n' | sudo tee -a /etc/hosts >/dev/null
