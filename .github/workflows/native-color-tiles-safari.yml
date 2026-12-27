@@ -93,6 +93,59 @@ jobs:
               assert str(d.capabilities.get('browserName','')).lower()=='safari'
               if TARGET=='iphone': assert str(d.capabilities.get('platformName','')).lower()=='ios'
               open_product(PAGES[0][1]); necessary_only()
+              # Gate the broad measurement on the two reported functional regressions.
+              PREFLIGHT = [
+                  ('Missoni 2452809','missoni-giacomo-gaestetuch-set-grau-32-30-30-cm-1g3sp9990432'),
+                  ('antoniolupi BIVIO3','antoniolupi-bivio-handtuchstaender-bivio3-6-mc-nero')]
+              def ready_check():
+                  return d.execute_script("""
+                    const q=(s,r=document)=>[...r.querySelectorAll(s)];
+                    const norm=s=>(s||'').trim();
+                    const available=new Set(norm(document.getElementById('ba-available-options')?.getAttribute('data-ready')).split(/\s+/).filter(Boolean));
+                    const delivery=document.querySelector('.product-detail-buy .product-detail-delivery-information .delivery-information');
+                    const selectedReady=!!(delivery&&delivery.classList.contains('delivery-available')&&/sofort\s+verfügbar/i.test(delivery.innerText)&&!/nicht\s+sofort\s+verfügbar/i.test(delivery.innerText));
+                    const groups=q('.product-detail-configurator .ba-native-swatch');
+                    const options=groups.flatMap(g=>q('input[type=radio]',g).map(r=>({r,l:r.nextElementSibling}))).filter(p=>p.l?.matches('label.product-detail-configurator-option-label'));
+                    const mismatches=[],expected=[],actual=[];
+                    for(const {r,l} of options){
+                      const want=!r.disabled&&(r.defaultChecked?selectedReady:available.has(r.value)&&r.classList.contains('is-combinable'));
+                      const dot=l.querySelector('.ba-native-stock');
+                      const got=!!(dot&&dot.getBoundingClientRect().width>=7&&dot.getBoundingClientRect().height>=7&&getComputedStyle(dot).visibility==='visible');
+                      const option=(l.title||'').replace(/ · sofort verfügbar$/,'');
+                      if(want)expected.push({option,selected:r.defaultChecked,id:r.value});
+                      if(got)actual.push({option,id:r.value});
+                      if(want!==got)mismatches.push(option);
+                    }
+                    const m=document.querySelector('.ba-native-missoni-photos[data-ba-count="7"]');
+                    const rects=m?q('label.product-detail-configurator-option-label',m).map(e=>e.getBoundingClientRect()):[];
+                    const rows=[];for(const b of rects){let row=rows.find(x=>Math.abs(x.y-b.top)<2);if(!row){row={y:b.top,n:0};rows.push(row)}row.n++}
+                    const imgs=groups.flatMap(g=>q('img.product-detail-configurator-option-image',g));
+                    return {viewport:innerWidth,sku:norm(document.querySelector('.product-detail-ordernumber')?.innerText),groups:groups.length,options:options.length,expected,actual,mismatches,missoniRows:rows.map(r=>r.n),missoniSizes:rects.map(b=>[Math.round(b.width),Math.round(b.height)]),images:imgs.length,loaded:imgs.filter(i=>i.complete&&i.naturalWidth>0).length,custom:q('button.ba-color,button.ba-ms-tile').length};
+                  """)
+              preflight=[]
+              for pname,ppath in PREFLIGHT:
+                  open_product(ppath)
+                  if count(['Nur erforderliche Cookies','Nur notwendige Cookies','Nur technisch notwendige Cookies'])>0:
+                      necessary_only()
+                  wait.until(lambda _:d.execute_script("return !!document.querySelector('.ba-native-swatch')"))
+                  wait.until(lambda _:ready_check()['images']==ready_check()['loaded'])
+                  r=ready_check()
+                  assert r['groups']>0 and r['options']>0 and r['custom']==0, ('Native configuration missing',pname,r)
+                  assert not r['mismatches'], ('Green availability points differ from live server data',pname,r)
+                  if pname.startswith('Missoni'):
+                      assert r['sku']=='2452809' and len(r['missoniSizes'])==7, ('Wrong article or option count',r)
+                      if TARGET=='iphone':
+                          assert r['viewport']<=418 and r['missoniRows']==[4,3] and all(x==[46,46] for x in r['missoniSizes']), ('Missoni 4+3 mobile rows or photo size incorrect',r)
+                      elif r['viewport']>=992:
+                          assert r['missoniRows']==[7] and all(x==[52,52] for x in r['missoniSizes']), ('Missoni desktop rows or photo size incorrect',r)
+                  preflight.append((pname,r))
+                  print('PREFLIGHT',TARGET,pname,json.dumps(r,sort_keys=True),flush=True)
+              with open(os.environ['GITHUB_STEP_SUMMARY'],'a',encoding='utf-8') as out:
+                  print('### Native stock points and Missoni row preflight: PASS',file=out)
+                  print('| Article | Viewport | Rows | Expected / actual green points | Non-selected ready |',file=out)
+                  print('|---|---:|---|---:|---:|',file=out)
+                  for n,r in preflight:
+                      print(f"| {n} | {r['viewport']} | {r['missoniRows'] or '—'} | {len(r['expected'])} / {len(r['actual'])} | {sum(not x['selected'] for x in r['expected'])} |",file=out)
               results={}
               for name,path in PAGES:
                   samples=[]; seen=set()
@@ -118,3 +171,4 @@ jobs:
               print('BLOCKED',type(exc).__name__,technical_error(exc),flush=True);raise SystemExit(2)
           finally: d.quit()
           PY
+
