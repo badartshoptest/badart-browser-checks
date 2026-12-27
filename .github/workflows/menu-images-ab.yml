@@ -1,0 +1,150 @@
+name: BADART menu images - read-only A/B
+on:
+  push:
+    branches: [qa/menu-images-ab-2026-12-27]
+    paths: [.github/workflows/menu-images-ab.yml]
+permissions:
+  contents: read
+concurrency:
+  group: badart-menu-images-ab
+  cancel-in-progress: false
+jobs:
+  compare:
+    if: github.repository == 'badartshoptest/badart-browser-checks' && github.ref == 'refs/heads/qa/menu-images-ab-2026-12-27'
+    name: "${{ matrix.engine }} / ${{ matrix.profile }}"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - engine: chromium
+            profile: slow2
+          - engine: chromium
+            profile: unthrottled
+          - engine: webkit
+            profile: unthrottled
+    env:
+      ENGINE: "${{ matrix.engine }}"
+      PROFILE: "${{ matrix.profile }}"
+      PYTHONUNBUFFERED: "1"
+    steps:
+      - name: Install pinned browser test
+        run: |
+          python -m pip install --disable-pip-version-check playwright==1.56.0
+          python -m playwright install --with-deps "$ENGINE"
+      - name: Compare exact 58 menu images on public product pages
+        run: |
+          python - <<'PY'
+          import os, json, statistics, time, base64, re
+          from playwright.sync_api import sync_playwright
+          
+          PAGES = {
+              "GOCCIA": "https://www.badart-shop.de/gessi-goccia-freies-ablaufventil-fuer-waschbecken-ohne-ueberlauf-anschluss-1-1-4-zoll-kupfer-pvd-01391030",
+              "VITA": "https://www.badart-shop.de/gessi-vita-gessi-multifunktionsspender-mit-digitalem-wahlschalter-und-einhebelmischer-mit-schwenkbarem-auslauf-zu-kombinieren-mit-kuehleinheit-60802-und-oder-heisswassereinheit-60806-warmes-bronze-gebuerstet-pvd-60720726",
+              "QUOOKER": "https://www.badart-shop.de/quooker-pro3-fusion-square-kochendwasserspender-fuer-warmwasseranschluss-edelstahl-3fsrvs",
+          }
+          MENU = "header .navigation-flyout img.navigation-flyout-category-image-media"
+          PIXEL = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR1sAAAAASUVORK5CYII=")
+          ENGINE = os.environ["ENGINE"]
+          PROFILE = os.environ["PROFILE"]
+          DEVICE = "iPhone 13" if ENGINE == "webkit" else "Pixel 7"
+          REPS = 3
+          DISCOVER = """(selector) => [...document.querySelectorAll(selector)].map(i=>[i.src,i.currentSrc,...(i.getAttribute('srcset')||'').split(',').map(s=>s.trim().split(/\\s+/)[0]).filter(Boolean).map(s=>new URL(s,location.href).href)])"""
+          METRICS = """(selector) => {
+           const n=performance.getEntriesByType('navigation')[0];
+           const imgs=[...document.querySelectorAll(selector)];
+           const res=performance.getEntriesByType('resource');
+           const paths=new Set(imgs.map(i=>i.currentSrc||i.src));
+           const mr=res.filter(e=>paths.has(e.name));
+           const paints=performance.getEntriesByType('paint');
+           const fcp=paints.find(e=>e.name==='first-contentful-paint');
+           const hero=[...document.querySelectorAll('main img')].filter(i=>i.getClientRects().length&&i.naturalWidth>0);
+           return {url:location.href, title:document.querySelector('h1')?.textContent?.trim(), price:!!document.querySelector('.product-detail-price'),
+             viewport:innerWidth, load:Math.round(n.loadEventEnd), ttfb:Math.round(n.responseStart), html:Math.round(n.responseEnd), dom:Math.round(n.domContentLoadedEventEnd), fcp:fcp?Math.round(fcp.startTime):null,
+             lcp:window.__qaLcp||null, menuDOM:imgs.length, menuEntries:mr.length, menuBytes:mr.reduce((s,e)=>s+e.transferSize,0), menuLast:Math.round(Math.max(0,...mr.map(e=>e.responseEnd))), resources:res.length,
+             bytes:res.reduce((s,e)=>s+e.transferSize,0), hero:hero.length, mainURLs:[...document.querySelectorAll('main img')].map(i=>i.currentSrc||i.src).filter(Boolean)};
+          }"""
+          INIT = """(() => {try {new PerformanceObserver(l=>{for(const e of l.getEntries())window.__qaLcp=Math.round(e.startTime)}).observe({type:'largest-contentful-paint',buffered:true})}catch(e){}})()"""
+          
+          def log(tag, data): print(tag, json.dumps(data, ensure_ascii=False, sort_keys=True), flush=True)
+          
+          def med(xs):
+              return round(statistics.median(xs), 1) if xs else None
+          
+          def measure(browser, device, menu_urls, label, url, mode, pair, discovery=False):
+              ctx = browser.new_context(**device, service_workers="block")
+              page = ctx.new_page()
+              page.add_init_script(INIT)
+              sent, replaced, nonread = set(), set(), set()
+              def handler(route):
+                  req=route.request
+                  if req.method not in ("GET","HEAD"):
+                      nonread.add(req.method)
+                      route.abort()
+                  elif req.resource_type=="image" and req.url in menu_urls:
+                      if mode=="B":
+                          replaced.add(req.url)
+                          route.fulfill(status=200,content_type="image/png",body=PIXEL)
+                      else:
+                          sent.add(req.url); route.continue_()
+                  else: route.continue_()
+              ctx.route("**/*",handler)
+              if PROFILE=="slow2":
+                  cdp=ctx.new_cdp_session(page)
+                  cdp.send("Network.enable")
+                  cdp.send("Network.emulateNetworkConditions",{"offline":False,"latency":150,"downloadThroughput":250000,"uploadThroughput":125000,"connectionType":"cellular4g"})
+              try:
+                  response=page.goto(url,wait_until="load",timeout=60000)
+                  if response is None or response.status!=200: raise RuntimeError(f"Navigation returned {response.status if response else None}")
+                  page.wait_for_function("performance.getEntriesByType('navigation')[0]?.loadEventEnd>0 && !!document.querySelector('h1')",timeout=10000)
+                  page.wait_for_timeout(650)
+                  vals=page.evaluate(METRICS,MENU)
+                  candidates=page.evaluate(DISCOVER,MENU)
+                  declared={u for row in candidates for u in row if u and u.startswith("https://www.badart-shop.de/")}
+                  if not (vals["title"] and vals["price"] and vals["menuDOM"]==58 and 0<vals["load"] and vals["hero"]>0):
+                      raise RuntimeError("Invalid product or incomplete baseline: "+json.dumps({k:v for k,v in vals.items() if k!="mainURLs"}))
+                  if not discovery:
+                      if declared!=menu_urls: raise RuntimeError("Menu URL set changed; refusing comparison")
+                      collisions=set(vals["mainURLs"]) & menu_urls
+                      if collisions: raise RuntimeError("Menu and main image overlap")
+                      if mode=="A" and len(sent)!=58: raise RuntimeError(f"Expected 58 network-bound menu requests, got {len(sent)}")
+                      if mode=="B" and (len(replaced)!=58 or sent): raise RuntimeError(f"Expected 58 local replacements, got {len(replaced)}")
+                  vals.pop("mainURLs")
+                  vals.update({"engine":ENGINE,"profile":PROFILE,"product":label,"mode":mode,"pair":pair,"menuNetwork":len(sent),"menuReplaced":len(replaced),"blockedWriteMethods":sorted(nonread)})
+                  log("DISCOVERY" if discovery else "AB_SAMPLE",vals)
+                  return vals, declared
+              finally:
+                  ctx.close()
+          
+          with sync_playwright() as pw:
+              bt=getattr(pw,ENGINE)
+              browser=bt.launch(headless=True)
+              device=dict(pw.devices[DEVICE]); device.pop("default_browser_type",None)
+              try:
+                  log("AB_START",{"profile":PROFILE,"engine":ENGINE,"version":browser.version,"device":DEVICE,"pairs":REPS})
+                  # A discovery page reads public menu URLs only. All later samples use identical request routing.
+                  _, allow=measure(browser,device,set(),"GOCCIA",PAGES["GOCCIA"],"A",0,True)
+                  if len(allow)<58: raise RuntimeError("Menu allowlist incomplete")
+                  log("ALLOWLIST",{"urlVariants":len(allow)})
+                  all_deltas=[]
+                  for label,url in PAGES.items():
+                      records=[]
+                      for pair in range(1,REPS+1):
+                          order=("A","B") if pair%2 else ("B","A")
+                          trial={}
+                          for mode in order:
+                              trial[mode],_=measure(browser,device,allow,label,url,mode,pair)
+                              time.sleep(.6)
+                          if trial["A"]["title"]!=trial["B"]["title"]: raise RuntimeError("Mismatched product titles")
+                          records.append(trial)
+                      def summary(k):
+                          a=[r["A"][k] for r in records if r["A"][k] is not None and r["B"][k] is not None]
+                          b=[r["B"][k] for r in records if r["A"][k] is not None and r["B"][k] is not None]
+                          return {"A":med(a),"B":med(b),"paired_delta":med([x-y for x,y in zip(a,b)]),"deltas":[x-y for x,y in zip(a,b)]}
+                      data={k:summary(k) for k in ("load","fcp","lcp","dom","ttfb","menuBytes","bytes")}
+                      all_deltas += data["load"]["deltas"]
+                      log("AB_RESULT",{"product":label,"engine":ENGINE,"profile":PROFILE,"samples":REPS,"metrics":data})
+                  log("AB_COMPLETE",{"engine":ENGINE,"profile":PROFILE,"pairs":len(all_deltas),"overall_paired_load_delta":med(all_deltas)})
+              finally: browser.close()
+          PY
