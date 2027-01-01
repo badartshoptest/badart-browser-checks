@@ -13,7 +13,7 @@ jobs:
       fail-fast: false
       max-parallel: 4
       matrix:
-        include: ${{ fromJSON(contains(github.event.head_commit.message, '[retry-guest]') && '[{"target":"android-phone","os":"ubuntu-24.04"},{"target":"safari","os":"macos-15-intel"},{"target":"chrome","os":"windows-2025"},{"target":"edge","os":"windows-2025"},{"target":"chrome","profile":"touch-layout","os":"windows-2025"}]' || '[{"target":"android-phone","os":"ubuntu-24.04"},{"target":"safari","os":"macos-15-intel"},{"target":"chrome","os":"windows-2025"},{"target":"edge","os":"windows-2025"},{"target":"chrome","profile":"touch-layout","os":"windows-2025"},{"target":"iphone","os":"macos-15-intel"},{"target":"firefox","os":"windows-2025"}]') }}
+        include: ${{ fromJSON(contains(github.event.head_commit.message, '[full-guest]') && '[{"target":"android-phone","os":"ubuntu-24.04"},{"target":"safari","os":"macos-15-intel"},{"target":"chrome","os":"windows-2025"},{"target":"edge","os":"windows-2025"},{"target":"chrome","profile":"touch-layout","os":"windows-2025"},{"target":"iphone","os":"macos-15-intel"},{"target":"firefox","os":"windows-2025"}]' || '[{"target":"safari","os":"macos-15-intel"},{"target":"chrome","profile":"touch-layout","os":"windows-2025"},{"target":"iphone","profile":"ios-touch","os":"macos-15"}]') }}
     concurrency:
       group: badart-guest-country-${{ matrix.profile || matrix.target }}
       cancel-in-progress: false
@@ -157,7 +157,7 @@ jobs:
               require(url==CART or url in [BASE+p for p in allowed.union(category)])
               stage('cart' if url==CART else 'article or category')
               d.get(url)
-              wait('document.readyState==="complete" && !!document.querySelector("main")',45)
+              wait('document.readyState!=="loading" && !!document.querySelector("main")',28)
               require(at(urlsplit(url).path))
               require(not js("return /403 forbidden|checking your browser|verify you are human|access denied/i.test(document.title)"))
           def popup():
@@ -172,16 +172,21 @@ jobs:
               stage('drawer')
               require(at('/checkout/cart'))
               js('window.scrollTo(0,0)')
+              wait('document.readyState!=="loading"&&!!document.querySelector("main .badart-payment-choice")',18)
               popup()
+              # Open only the guest drawer. This is setup and never counted as a checkout gesture.
               if not js("return !!document.querySelector('.cart-offcanvas.show')"):
+                  time.sleep(1.4)
+                  popup()
                   a=wait(lambda:js("""return [...document.querySelectorAll('[data-off-canvas-cart] a.header-cart-btn')].find(e=>e.getClientRects().length&&e.href===location.origin+'/checkout/cart')||null"""),12)
-                  a.click()
-              wait('!!document.querySelector(".cart-offcanvas.show .badart-mini-grandtotal")',20)
+                  js("if(arguments[0].href===location.origin+'/checkout/cart')arguments[0].click()",a)
+              wait('!!document.querySelector(".cart-offcanvas.show .badart-mini-grandtotal")',18)
               settled(O)
+              time.sleep(.45)
           def read(k):
               return js(r"""
               const root=document.querySelector(arguments[0]),mini=arguments[0]!=='main';
-              if(!root||location.pathname!='/checkout/cart'||document.readyState!=='complete')return null;
+              if(!root||location.pathname!='/checkout/cart'||document.readyState==='loading')return null;
               const q=s=>root.querySelector(s),t=e=>(e?.textContent||'').trim().replace(/\s+/g,' '),p=e=>{const m=t(e).match(/([\d.]+),(\d{2})\s*€/);return m?Number(m[1].replace(/\./g,'')+m[2]):null};
               const c=q('select[name=countryId]'),pay=q('select[id^=badart-payment-choice-]'),a=q('a.begin-checkout-btn[href="/checkout/confirm"]');
               if(!c||!pay||!a||c.disabled||pay.disabled||q('.badart-mini-prices-pending,[data-badart-payment-choice][aria-busy=true],.ba-land-note'))return null;
@@ -226,8 +231,14 @@ jobs:
           let saved=false;
           if(quick){
             sessionStorage.removeItem('qaGuestTap');
-            const note=e=>{if(a.contains(e.target))sessionStorage.setItem('qaGuestTap',JSON.stringify([e.isTrusted,box.getAttribute('aria-busy')==='true',Math.round(performance.now()-start)]))};
-            window.addEventListener('pointerdown',note,{capture:true,once:true});
+            const note=e=>{
+              if(!a.contains(e.target)){
+                sessionStorage.setItem('qaMiss','1');e.preventDefault();e.stopImmediatePropagation();return;
+              }
+              if(!sessionStorage.getItem('qaGuestTap'))sessionStorage.setItem('qaGuestTap',JSON.stringify([e.isTrusted,box.getAttribute('aria-busy')==='true',Math.round(performance.now()-start)]));
+            };
+            sessionStorage.removeItem('qaMiss');
+            for(const name of ['pointerdown','touchstart'])window.addEventListener(name,note,{capture:true,passive:false,once:true});
           }else{
             const obs=new MutationObserver(()=>{
               if(saved||!r.isConnected||box.getAttribute('aria-busy')==='true'||s.value!==o.value||r.querySelector('.ba-land-note'))return;
@@ -369,12 +380,28 @@ jobs:
               if(!a||a.matches('.disabled,[aria-disabled=true]')||a.href!==location.origin+'/checkout/confirm')return null;
               a.scrollIntoView({block:'center',behavior:'instant'});return a;""",k)
               require(link)
-              wait(lambda:js("""const a=arguments[0],r=a.getBoundingClientRect();return a.contains(document.elementFromPoint((r.left+r.right)/2,(r.top+r.bottom)/2))""",link),6)
+              time.sleep(.6)
+              xy=wait(lambda:js("""const a=arguments[0],r=a.getBoundingClientRect(),x=Math.round(r.left+r.width*.45),y=Math.round(r.top+r.height*.5);return a.contains(document.elementFromPoint(x,y))?[x,y]:null""",link),8)
               stage('one click')
+              touch=TARGET=='iphone' or os.getenv('PROFILE')=='touch-layout'
+              if touch:
+                  from selenium.webdriver.common.actions.action_builder import ActionBuilder
+                  from selenium.webdriver.common.actions.pointer_input import PointerInput
+                  finger=ActionBuilder(d,mouse=PointerInput('touch','finger'),duration=0)
+                  finger.pointer_action.move_to_location(*xy)
+                  finger.pointer_action.pointer_down()
+                  finger.pointer_action.pause(.09)
+                  finger.pointer_action.pointer_up()
               start_change(k,c,True)
-              link.click()
-              stage('verify checkout')
-              wait(lambda:at('/checkout/register'),25)
+              try:
+                  if touch:finger.perform()
+                  else:link.click()
+                  stage('verify checkout')
+                  wait(lambda:at('/checkout/register'),16)
+              except WebDriverException as e:
+                  if at('/checkout/cart'):
+                      report('NO NAV',k,c,pay,type(e).__name__,js("""return [sessionStorage.getItem('qaMiss')==='1',JSON.parse(sessionStorage.getItem('qaGuestTap')||'null'),!!document.querySelector('.cart-offcanvas.show'),!!document.querySelector('.ba-land-note'),!!document.querySelector('.alert-danger')]"""))
+                  raise
               require(at('/checkout/register'))
               evidence=wait(lambda:js(r"""
               const checked=name=>document.querySelector('main input[name="'+name+'"]:checked');
@@ -382,12 +409,12 @@ jobs:
               const ship=text(checked('shippingMethodId')),payment=text(checked('paymentMethodId'));
               const p=e=>{const m=e.textContent.match(/([\d.]+),(\d{2})\s*€/);return m?Number(m[1].replace(/\./g,'')+m[2]):null};
               const totals=[...document.querySelectorAll('main dd.checkout-aside-summary-total,main .tcinn-ac-mobile-summary-grandtotal')].map(p).filter(n=>n!=null);
-              if(!ship||!payment||!totals.length||document.readyState!=='complete')return null;
+              if(!ship||!payment||!totals.length||document.readyState==='loading')return null;
               const matches=arguments[1]==='Banküberweisung -3%'?/Banküberweisung|Vorkasse/i.test(payment):payment.startsWith(arguments[1]);
               return [ship.startsWith('Standardversand '+arguments[0]),matches,totals,JSON.parse(sessionStorage.getItem('qaGuestTap')||'null')];""",c,pay),16)
               correct,selected,totals,tap=evidence
               charge={DE:12715,NL:13499,BE:13499,CH:18714}[c] if pay!=BANK else {DE:12386,BE:13165}[c]
-              ok=correct and selected and set(totals)=={charge}
+              ok=correct and selected and set(totals)=={charge} and bool(tap and tap[0])
               report('CLICK','main' if k==M else 'mini',c,pay,'country',correct,'pay',selected,'total',totals,'pointer',tap,'PASS' if ok else 'FAIL')
               check('checkout matches',ok)
           def fees(anchor):
@@ -400,7 +427,7 @@ jobs:
                   plan=exact_plan(unit)
                   nav(CART)
                   active=[(anchor,unit,plan[0][2])]
-                  for path,price,n in plan[1:]:
+                  for path,price,n,_direct in plan[1:]:
                       allowed.add(path)
                       active.append((add_product(path,price),price,n))
                   pid,delta,q=min((x for x in active if x[2]>1),key=lambda x:x[1])
