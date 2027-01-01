@@ -8,18 +8,19 @@ permissions:
 jobs:
   carts:
     if: github.repository == 'badartshoptest/badart-browser-checks' && github.event.repository.private == false && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && github.ref == 'refs/heads/qa/guest-cart-countries-2027-01-02'
-    name: Guest carts ${{ matrix.profile || matrix.target }}
+    name: Guest carts ${{ matrix.series || 'full' }} ${{ matrix.profile || matrix.target }}
     strategy:
       fail-fast: false
-      max-parallel: 4
+      max-parallel: 2
       matrix:
-        include: ${{ fromJSON(contains(github.event.head_commit.message, '[full-guest]') && '[{"target":"android-phone","os":"ubuntu-24.04"},{"target":"safari","os":"macos-15-intel"},{"target":"chrome","os":"windows-2025"},{"target":"edge","os":"windows-2025"},{"target":"chrome","profile":"touch-layout","os":"windows-2025"},{"target":"iphone","os":"macos-15-intel"},{"target":"firefox","os":"windows-2025"}]' || '[{"target":"iphone","profile":"ios-xcuitest","os":"macos-15-intel"}]') }}
+        include: ${{ fromJSON(contains(github.event.head_commit.message, '[full-guest]') && '[{"target":"android-phone","os":"ubuntu-24.04"},{"target":"safari","os":"macos-15-intel"},{"target":"chrome","os":"windows-2025"},{"target":"edge","os":"windows-2025"},{"target":"chrome","profile":"touch-layout","os":"windows-2025"},{"target":"iphone","os":"macos-15-intel"},{"target":"firefox","os":"windows-2025"}]' || '[{"target":"safari","os":"macos-15-intel","series":"rapid"},{"target":"chrome","os":"windows-2025","series":"rapid"},{"target":"edge","os":"windows-2025","series":"rapid"},{"target":"chrome","profile":"touch-layout","os":"windows-2025","series":"rapid"},{"target":"firefox","os":"windows-2025","series":"rapid"}]') }}
     concurrency:
       group: badart-guest-country-${{ matrix.profile || matrix.target }}
       cancel-in-progress: false
     runs-on: ${{ matrix.os }}
     timeout-minutes: 26
     env:
+      SERIES: ${{ matrix.series || 'full' }}
       TARGET: ${{ matrix.target }}
       PROFILE: ${{ matrix.profile || '' }}
       CONSENT: necessary
@@ -410,7 +411,48 @@ jobs:
               finger.pointer_action.pause(.09)
               finger.pointer_action.pointer_up()
               return finger
-          def one_click(k,c,pay):
+          def recent_resources(since):
+              return js("""const names=['/checkout/configure','/checkout/cart','/checkout/offcanvas','/widgets/checkout/info'];
+              const entries=performance.getEntriesByType('resource').filter(e=>e.startTime>=arguments[0]&&e.name.startsWith(location.origin+'/'));
+              return names.map(path=>entries.filter(e=>e.name.split('?')[0]===location.origin+path).length)""",since)
+          def fast_sequence(k,quick):
+              # Three distinct choices, 80 ms apart. Record that the very first update is still pending.
+              stage('NL DE CH in quick succession')
+              t0=js('return performance.now()')
+              start_change(k,NL,False)
+              for name in [DE,CH]:
+                  time.sleep(.08)
+                  require(js("""return document.querySelector(arguments[0]+' [data-badart-payment-choice]')?.getAttribute('aria-busy')==='true'""",k))
+                  start_change(k,name,quick and name==CH)
+              return t0
+          def rapid(k):
+              nav(CART)
+              popup()
+              payment(CC)
+              switch(M,DE)
+              if k==O:drawer()
+              before=js('return performance.now()')
+              switch(k,BE)
+              time.sleep(1.6)
+              count=recent_resources(before)
+              single=context(k,BE,CC)
+              ok=count==[1,0,0,0] and single['total']==13499 and single['ship']==2350
+              report('FOLLOWUP',k,'after 1.6s',count,'PASS' if ok else 'FAIL')
+              check('no delayed duplicate',ok)
+              start=fast_sequence(k,False)
+              context(k,CH,CC)
+              time.sleep(1.6)
+              a=context(k,CH,CC)
+              b=context(M,CH,CC)
+              count=recent_resources(start)
+              ok=count==[2,0,0,0] and a['total']==b['total']==18714 and a['ship']==b['ship']==9500
+              report('RAPID',k,'NL DE CH',count,'last CH',a['ship'],a['total'],'PASS' if ok else 'FAIL')
+              check('last country prevails',ok)
+              nav(CART)
+              persisted=context(M,CH,CC)
+              check('country after refresh',persisted['total']==18714 and persisted['ship']==9500)
+              one_click(k,CH,CC,True)
+          def one_click(k,c,pay,rapid_mode=False):
               nav(CART)
               popup()
               a=payment(pay)
@@ -431,7 +473,8 @@ jobs:
               touch=(TARGET=='iphone' and os.getenv('IOS_BACKEND')=='native') or os.getenv('PROFILE')=='touch-layout'
               if touch:
                   finger=tap_action(xy)
-              start_change(k,c,True)
+              if rapid_mode:fast_sequence(k,True)
+              else:start_change(k,c,True)
               try:
                   if touch:finger.perform()
                   else:link.click()
@@ -453,7 +496,7 @@ jobs:
               return [ship.startsWith('Standardversand '+arguments[0]),matches,totals,JSON.parse(sessionStorage.getItem('qaGuestTap')||'null')];""",c,pay),16)
               correct,selected,totals,tap=evidence
               charge={DE:12715,NL:13499,BE:13499,CH:18714}[c] if pay!=BANK else {DE:12386,BE:13165}[c]
-              ok=correct and selected and set(totals)=={charge} and bool(tap and tap[0])
+              ok=correct and selected and set(totals)=={charge} and bool(tap and tap[0] and (tap[1] or not rapid_mode))
               report('CLICK','main' if k==M else 'mini',c,pay,'country',correct,'pay',selected,'total',totals,'pointer',tap,'PASS' if ok else 'FAIL')
               check('checkout matches',ok)
           def fees(anchor):
@@ -559,6 +602,9 @@ jobs:
               a=settled(M)
               report('SCRIPTS sfw header checkout theme',js("""return ['sfw-improved-shipping-selection','devc-header-shipping-country','tcinn-advanced-checkout-plugin','zenit-platform-stratus'].map(x=>[...document.scripts].some(s=>s.src.includes(x)))"""))
               require(a['country']==DE and a['pay']==PP)
+              if os.getenv('SERIES')=='rapid':
+                  for k in (M,O):guarded('rapid '+k,lambda:rapid(k))
+                  return
               for k in (M,O):guarded('timings '+k,lambda:series(k))
               for k,c,pay in [(M,NL,CC),(O,NL,CC),(M,BE,PP),(O,CH,PP),(M,DE,BANK),(O,BE,BANK)]:
                   guarded('checkout '+k+' '+c+' '+pay,lambda:one_click(k,c,pay))
