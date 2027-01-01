@@ -8,25 +8,20 @@ permissions:
 jobs:
   carts:
     if: github.repository == 'badartshoptest/badart-browser-checks' && github.event.repository.private == false && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && github.ref == 'refs/heads/qa/guest-cart-countries-2027-01-02'
-    name: Guest carts ${{ matrix.target }}
+    name: Guest carts ${{ matrix.profile || matrix.target }}
     strategy:
       fail-fast: false
       max-parallel: 4
       matrix:
-        include:
-          - {target: iphone, os: macos-15-intel}
-          - {target: android-phone, os: ubuntu-24.04}
-          - {target: safari, os: macos-15-intel}
-          - {target: chrome, os: windows-2025}
-          - {target: firefox, os: windows-2025}
-          - {target: edge, os: windows-2025}
+        include: ${{ fromJSON(contains(github.event.head_commit.message, '[retry-guest]') && '[{"target":"android-phone","os":"ubuntu-24.04"},{"target":"safari","os":"macos-15-intel"},{"target":"chrome","os":"windows-2025"},{"target":"edge","os":"windows-2025"},{"target":"chrome","profile":"touch-layout","os":"windows-2025"}]' || '[{"target":"android-phone","os":"ubuntu-24.04"},{"target":"safari","os":"macos-15-intel"},{"target":"chrome","os":"windows-2025"},{"target":"edge","os":"windows-2025"},{"target":"chrome","profile":"touch-layout","os":"windows-2025"},{"target":"iphone","os":"macos-15-intel"},{"target":"firefox","os":"windows-2025"}]') }}
     concurrency:
-      group: badart-guest-country-${{ matrix.target }}
+      group: badart-guest-country-${{ matrix.profile || matrix.target }}
       cancel-in-progress: false
     runs-on: ${{ matrix.os }}
     timeout-minutes: 26
     env:
       TARGET: ${{ matrix.target }}
+      PROFILE: ${{ matrix.profile || '' }}
       CONSENT: necessary
       IOS_BACKEND: native
       PYTHONUTF8: '1'
@@ -106,7 +101,7 @@ jobs:
               return WebDriverWait(d,seconds,.35,ignored_exceptions=(StaleElementReferenceException,)).until(lambda _:fn())
           def at(path):
               u = urlsplit(d.current_url)
-              return u.scheme == 'https' and u.netloc == 'www.badart-shop.de' and u.path.rstrip('/') == path
+              return u.scheme == 'https' and u.netloc == 'www.badart-shop.de' and u.path.rstrip('/') == path.rstrip('/')
           def go(path):
               require(path in ('/account/login','/checkout/cart'))
               try:
@@ -119,7 +114,10 @@ jobs:
               if at('/checkout/register'):
                   stage('checkout requires sign-in again')
               require(at(path))
-              require(not js("return /403 forbidden|checking your browser|verify you are human|access denied/i.test(document.title+' '+document.body.innerText)"))
+              stop=js("""let t=document.title+' '+document.body.innerText;
+              return /403 forbidden/i.test(t)?'403':/checking your browser|verify you are human/i.test(t)?'challenge':/access denied/i.test(t)?'denied':''""")
+              if stop:report("BLOCKED public entry",stop)
+              require(not stop)
           def consent():
               stage('necessary cookies only')
               def find(names):
@@ -129,7 +127,7 @@ jobs:
               if link.text.strip()=='Datenschutzeinstellungen':
                   js("arguments[0].click()",link)
                   link=wait(lambda:find(choices))
-              require(at('/account/login'))
+              require(at('/checkout/cart'))
               js("arguments[0].click()", link)
               wait(lambda:not find(choices+['Datenschutzeinstellungen']))
               report('PASS necessary cookies only')
@@ -212,14 +210,21 @@ jobs:
               p.value=o.value;p.dispatchEvent(new Event('change',{bubbles:true}));""",pay)
               return settled(M,lambda x:x['native']==pay and x['pay']==pay and bool(x['promo'])==(pay==BANK),28)
           SET=r"""
-          const r=document.querySelector(arguments[0]),s=r?.querySelector('select[name=countryId]'),o=[...s.options].find(o=>o.textContent.trim()===arguments[1]&&!o.disabled);
+          const zone=arguments[0],target=arguments[1],quick=arguments[2];
+          const r=document.querySelector(zone),s=r?.querySelector('select[name=countryId]');
+          if(!s)return 'no-country';
+          const o=Array.from(s.options).find(v=>v.textContent.trim()===target&&!v.disabled);
           const a=r.querySelector('a.begin-checkout-btn[href="/checkout/confirm"]'),box=r.querySelector('[data-badart-payment-choice]');
-          if(!o||!a||s.disabled||s.value===o.value||!s.getClientRects().length||location.origin!=='https://www.badart-shop.de'||location.pathname!=='/checkout/cart')throw Error('not ready');
-          const count=()=>performance.getEntriesByType('resource').map(e=>new URL(e.name).pathname).filter(n=>['/checkout/configure','/checkout/cart','/checkout/offcanvas','/widgets/checkout/info'].includes(n));
-          const before=count().length, start=performance.now(),label=arguments[1], mini=arguments[0]!=='main';
+          if(location.origin!=='https://www.badart-shop.de'||location.pathname!=='/checkout/cart')return 'route';
+          if(!o)return 'option';
+          if(!a||!box)return 'button-or-panel';
+          if(s.disabled||!s.getClientRects().length)return 'disabled';
+          if(s.value===o.value)return 'already-set';
+          const start=performance.now(),label=target,mini=zone!=='main';
+          const entries=()=>performance.getEntriesByType('resource').filter(e=>e.startTime>=start-0.1&&e.name.startsWith(location.origin+'/')).map(e=>[e.name.substring(location.origin.length).split('?')[0].split('#')[0],Math.round(e.responseEnd-start)]).filter(x=>['/checkout/configure','/checkout/cart','/checkout/offcanvas','/widgets/checkout/info'].includes(x[0]));
           const begin=a.getBoundingClientRect().top+(mini?0:scrollY);
           let saved=false;
-          if(arguments[2]){
+          if(quick){
             sessionStorage.removeItem('qaGuestTap');
             const note=e=>{if(a.contains(e.target))sessionStorage.setItem('qaGuestTap',JSON.stringify([e.isTrusted,box.getAttribute('aria-busy')==='true',Math.round(performance.now()-start)]))};
             window.addEventListener('pointerdown',note,{capture:true,once:true});
@@ -229,22 +234,25 @@ jobs:
               if(document.querySelector('main select[name=shippingMethodId] option:checked')?.textContent.trim()!=='Standardversand '+label)return;
               saved=true;obs.disconnect();
               const set=Math.round(performance.now()-start);
-              requestAnimationFrame(()=>{const end=Math.round(performance.now()-start);window.badartGuestQA=[set,end,count().slice(before),Math.round(a.getBoundingClientRect().top+(mini?0:scrollY)-begin)]});
+              requestAnimationFrame(()=>{const end=Math.round(performance.now()-start);const seen=entries();window.badartGuestQA=[set,end,seen.map(x=>x[0]),seen.find(x=>x[0]==='/checkout/configure')?.[1]||0,Math.round(a.getBoundingClientRect().top+(mini?0:scrollY)-begin)]});
             });window.badartGuestQA=null;obs.observe(r,{subtree:true,childList:true,attributes:true,characterData:true});
           }
           s.value=o.value;s.dispatchEvent(new Event('input',{bubbles:true}));s.dispatchEvent(new Event('change',{bubbles:true}));
           return box.getAttribute('aria-busy')==='true';
           """
+          def start_change(k,c,quick):
+              state=js("try {"+SET+"} catch(e){return 'exception-'+(['TypeError','RangeError','SyntaxError','ReferenceError','SecurityError'].includes(e.name)?e.name:'other')}",k,c,quick)
+              if state is not True:report('SET failed',str(state)[:50])
+              require(state is True)
           def switch(k,c,measure=False):
               a=settled(k)
               if a['country']==c:return a
               stage('country '+c)
-              active=js(SET,k,c,False)
-              require(active)
+              start_change(k,c,False)
               a=context(k,c,a['pay'])
               result=wait(lambda:js('return window.badartGuestQA||null'),12)
               if measure:
-                  ms,frame,res,dy=result
+                  ms,frame,res,net,dy=result
                   paths=['/checkout/configure','/checkout/cart','/checkout/offcanvas','/widgets/checkout/info']
                   counts=[res.count(path) for path in paths]
                   check('single configuration and no redraw requests',counts==[1,0,0,0])
@@ -254,7 +262,7 @@ jobs:
                   if k==O:
                       b=context(M,c,a['pay'])
                       check('same carts',all(a[t]==b[t] for t in ['items','ship','total','pay']))
-                  report('TIME', 'main' if k==M else 'mini',c,ms,frame,'requests',','.join(map(str,counts)),'shift',dy,'fit',int(a['fit']),'cents',a['ship'],a['total'])
+                  report('TIME', 'main' if k==M else 'mini',c,ms,frame,'requests',','.join(map(str,counts)),'shift',dy,'fit',int(a['fit']),'cents',a['ship'],a['total'],'responseMs',net)
               return a
 
           def rows():
@@ -363,7 +371,7 @@ jobs:
               require(link)
               wait(lambda:js("""const a=arguments[0],r=a.getBoundingClientRect();return a.contains(document.elementFromPoint((r.left+r.right)/2,(r.top+r.bottom)/2))""",link),6)
               stage('one click')
-              require(js(SET,k,c,True))
+              start_change(k,c,True)
               link.click()
               stage('verify checkout')
               wait(lambda:at('/checkout/register'),25)
@@ -431,6 +439,9 @@ jobs:
                   fn()
               except Exception as e:
                   issues.append(name)
+                  if isinstance(e,WebDriverException):
+                      diagnostic=next((msg for msg in ['not interactable','intercepted','not a constructor','not defined','not a function','Failed to construct','Unexpected token','Unexpected identifier','Cannot read properties','Invalid URL','permission denied','not supported','stale element','session not created','timed out','timeout','disconnected'] if msg.lower() in str(e).lower()),'unknown')
+                      report('DRIVER',diagnostic)
                   report('INCOMPLETE',name,step,type(e).__name__,*[f.lineno for f in traceback.extract_tb(e.__traceback__) if f.filename=='<stdin>'][-4:])
           def series(k):
               nav(CART)
@@ -450,14 +461,19 @@ jobs:
               require(which in {'iphone':['safari'],'safari':['safari'],'android-phone':['chrome'],'chrome':['chrome'],'edge':['msedge','microsoftedge'],'firefox':['firefox']}[TARGET])
               if TARGET in ('iphone','android-phone'):
                   require(str(caps.get('platformName','')).lower()==('ios' if TARGET=='iphone' else 'android'))
+              elif os.getenv("PROFILE")=="touch-layout":
+                  d.set_window_size(1050,980)
+                  d.execute_cdp_cmd("Emulation.setDeviceMetricsOverride",dict(width=390,height=844,deviceScaleFactor=2,mobile=True))
+                  d.execute_cdp_cmd("Emulation.setTouchEmulationEnabled",dict(enabled=True,maxTouchPoints=5))
               else:d.set_window_size(1366,950)
               d.set_page_load_timeout(65)
               d.set_script_timeout(20)
-              report('BROWSER',TARGET,*[safe_text(caps.get(k,'unknown')) for k in ['browserName','browserVersion','platformName','platformVersion']])
+              report('BROWSER',os.getenv("PROFILE") or TARGET,*[safe_text(caps.get(k,'unknown')) for k in ['browserName','browserVersion','platformName','platformVersion']])
               stage('storefront')
-              go('/account/login')
+              go('/checkout/cart')
               width,height,touch,ios,android=js('return [innerWidth,innerHeight,navigator.maxTouchPoints,/iPhone/.test(navigator.userAgent),/Android/.test(navigator.userAgent)]')
               report('SIZE',width,height,'touch',touch,'ios',ios,'android',android)
+              if os.getenv('PROFILE')=='touch-layout':require(width==390 and touch>0)
               if TARGET=='iphone':require(ios and width<530)
               if TARGET=='android-phone':require(android and width<600)
               consent()
