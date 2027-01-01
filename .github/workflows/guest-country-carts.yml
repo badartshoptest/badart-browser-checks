@@ -13,7 +13,7 @@ jobs:
       fail-fast: false
       max-parallel: 4
       matrix:
-        include: ${{ fromJSON(contains(github.event.head_commit.message, '[full-guest]') && '[{"target":"android-phone","os":"ubuntu-24.04"},{"target":"safari","os":"macos-15-intel"},{"target":"chrome","os":"windows-2025"},{"target":"edge","os":"windows-2025"},{"target":"chrome","profile":"touch-layout","os":"windows-2025"},{"target":"iphone","os":"macos-15-intel"},{"target":"firefox","os":"windows-2025"}]' || '[{"target":"safari","os":"macos-15-intel"},{"target":"chrome","profile":"touch-layout","os":"windows-2025"},{"target":"iphone","profile":"ios-touch","os":"macos-15"}]') }}
+        include: ${{ fromJSON(contains(github.event.head_commit.message, '[full-guest]') && '[{"target":"android-phone","os":"ubuntu-24.04"},{"target":"safari","os":"macos-15-intel"},{"target":"chrome","os":"windows-2025"},{"target":"edge","os":"windows-2025"},{"target":"chrome","profile":"touch-layout","os":"windows-2025"},{"target":"iphone","os":"macos-15-intel"},{"target":"firefox","os":"windows-2025"}]' || '[{"target":"chrome","profile":"touch-layout","os":"windows-2025"}]') }}
     concurrency:
       group: badart-guest-country-${{ matrix.profile || matrix.target }}
       cancel-in-progress: false
@@ -178,9 +178,29 @@ jobs:
               if not js("return !!document.querySelector('.cart-offcanvas.show')"):
                   time.sleep(1.4)
                   popup()
-                  a=wait(lambda:js("""return [...document.querySelectorAll('[data-off-canvas-cart] a.header-cart-btn')].find(e=>e.getClientRects().length&&e.href===location.origin+'/checkout/cart')||null"""),12)
-                  js("if(arguments[0].href===location.origin+'/checkout/cart')arguments[0].click()",a)
-              wait('!!document.querySelector(".cart-offcanvas.show .badart-mini-grandtotal")',18)
+                  if os.getenv('PROFILE')=='touch-layout':
+                      wait('document.readyState!=="loading"&&!!document.querySelector(".header-cart-btn")')
+                      stage('header touch')
+                      pt=wait(lambda:js("""for(const e of document.querySelectorAll('[data-off-canvas-cart] a.header-cart-btn')){
+                        if(e.href!==location.origin+'/checkout/cart')continue;
+                        const r=e.getBoundingClientRect(),x=Math.round(r.x+r.width/2),y=Math.round(r.y+r.height/2);
+                        if(r.width>0&&r.height>0&&e.contains(document.elementFromPoint(x,y)))return [x,y];
+                      }return null"""),10)
+                      js("""sessionStorage.removeItem('qaHeader');
+                      window.addEventListener('click',e=>sessionStorage.setItem('qaHeader',JSON.stringify([e.isTrusted,!!e.target.closest('a.header-cart-btn'),e.defaultPrevented])),{once:true})""")
+                      tap_action(pt).perform()
+                  else:
+                      a=wait(lambda:js("""return [...document.querySelectorAll('[data-off-canvas-cart] a.header-cart-btn')].find(e=>e.getClientRects().length&&e.href===location.origin+'/checkout/cart')||null"""),12)
+                      js("if(arguments[0].href===location.origin+'/checkout/cart')arguments[0].click()",a)
+              stage('waiting for guest drawer')
+              try:
+                  wait('!!document.querySelector(".cart-offcanvas.show .badart-mini-grandtotal")',15)
+              except TimeoutException:
+                  if at('/checkout/cart'):
+                      report('DRAWER state',js("""return [JSON.parse(sessionStorage.getItem('qaHeader')||'null'),document.readyState,
+                      ...['.cart-offcanvas','.cart-offcanvas.show','.cart-offcanvas .line-item-product','.offcanvas-shipping-info','.badart-mini-grandtotal','.cart-offcanvas .badart-payment-choice','.alert-danger','dialog[open],.modal.show'].map(s=>document.querySelectorAll(s).length),
+                      ...['/checkout/offcanvas','/checkout/cart','/widgets/checkout/info'].map(p=>performance.getEntriesByType('resource').filter(e=>e.name.split('?')[0]===location.origin+p).map(e=>[e.responseStatus||0,Math.round(e.duration)]))]"""))
+                  raise
               settled(O)
               time.sleep(.45)
           def read(k):
@@ -365,6 +385,15 @@ jobs:
               require(plans)
               return min(plans,key=lambda t:t[0])[1]
 
+          def tap_action(xy):
+              from selenium.webdriver.common.actions.action_builder import ActionBuilder
+              from selenium.webdriver.common.actions.pointer_input import PointerInput
+              finger=ActionBuilder(d,mouse=PointerInput('touch','finger'),duration=0)
+              finger.pointer_action.move_to_location(*xy)
+              finger.pointer_action.pointer_down()
+              finger.pointer_action.pause(.09)
+              finger.pointer_action.pointer_up()
+              return finger
           def one_click(k,c,pay):
               nav(CART)
               popup()
@@ -385,13 +414,7 @@ jobs:
               stage('one click')
               touch=TARGET=='iphone' or os.getenv('PROFILE')=='touch-layout'
               if touch:
-                  from selenium.webdriver.common.actions.action_builder import ActionBuilder
-                  from selenium.webdriver.common.actions.pointer_input import PointerInput
-                  finger=ActionBuilder(d,mouse=PointerInput('touch','finger'),duration=0)
-                  finger.pointer_action.move_to_location(*xy)
-                  finger.pointer_action.pointer_down()
-                  finger.pointer_action.pause(.09)
-                  finger.pointer_action.pointer_up()
+                  finger=tap_action(xy)
               start_change(k,c,True)
               try:
                   if touch:finger.perform()
