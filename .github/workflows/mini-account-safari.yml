@@ -24,6 +24,7 @@ jobs:
       TARGET: ${{ matrix.target }}
       CONSENT: necessary
       IOS_BACKEND: native
+      QA_CARD_PREVIEW: ${{ contains(github.event.head_commit.message, '[card-preview]') && 'yes' || 'no' }}
       QA_CURRENT_REVIEW: ${{ contains(github.event.head_commit.message, '[reconcile-current]') && 'yes' || 'no' }}
       QA_READ_REVIEW: ${{ contains(github.event.head_commit.message, '[review-signed]') && 'yes' || 'no' }}
       PYTHONUTF8: '1'
@@ -703,6 +704,87 @@ jobs:
                   b=settled(M)
                   agree(a,b)
                   require(not guest or b['total']==140202)
+          def card_only_preview():
+              # QA session only. Cart selection, no account settings, no order, never enter a frame.
+              require(not guest and TARGET=='iphone' and at('/checkout/cart'))
+              before=saved
+              require(before[2]==BANK and before[4]==0 and sorted(k for k,v in before[1])==['bank','bonus','x10','x15'])
+              require(len(rows())==5 and all(r['known'] for r in rows()) and snapshot()==before)
+              cc='Kredit- oder Debitkarte'
+              def option(name,do=False):
+                  require(at('/checkout/cart') and name in (BANK,cc))
+                  return js(r"""
+                  const p=document.querySelector('main select[id^="badart-payment-choice-"]'),n=document.querySelector('main form[name="precalc"] select[name="paymentMethodId"]'),f=n?.form;
+                  if(!p||!n||!f||f.method!=='post'||f.action!==location.origin+'/checkout/configure'||p.disabled||!p.getClientRects().length)return null;
+                  const os=[...p.options].filter(o=>!o.disabled&&o.textContent.trim()===arguments[0]);if(os.length!==1||!os[0].value||![...n.options].some(o=>!o.disabled&&o.value===os[0].value))return null;
+                  const already=n.value===os[0].value&&p.value===os[0].value;
+                  if(arguments[1]&&!already){
+                      if(p.value!==n.value||location.pathname!=='/checkout/cart'||location.origin!=='https://www.badart-shop.de')return null;
+                      p.value=os[0].value;p.dispatchEvent(new Event('change',{bubbles:true}));
+                  }
+                  return already;""",name,do)
+              def frame_state():
+                  require(at('/checkout/confirm'))
+                  return js(r"""
+                  const m=document.querySelector('main'),all=s=>[...m.querySelectorAll(s)],vis=e=>!!e&&!!e.getClientRects().length&&getComputedStyle(e).visibility!=='hidden'&&e.getBoundingClientRect().width>0&&e.getBoundingClientRect().height>0;
+                  const forms=all('#swag-paypal-acdc-form'),fields=['cardholder','cardnumber','expiration','cvv'].map(k=>all('#swag-paypal-acdc-form-'+k+' iframe')),
+                   frames=fields.map(list=>list.find(vis)),ok=e=>vis(e)&&e.getBoundingClientRect().left>=-2&&e.getBoundingClientRect().right<=innerWidth+2,
+                   pay=all('input[name=paymentMethodId]:checked'),label=pay[0]?.labels?.[0]?.textContent||'',
+                   terms=all('.tcinn-ac-confirm-tos input[type=checkbox],input[name=tos]'),
+                   total=all('dd.checkout-aside-summary-total,.tcinn-ac-mobile-summary-grandtotal').map(e=>e.textContent.match(/([\d.]+),(\d{2})\s*€/)).filter(Boolean).map(m=>Number(m[1].replace(/\./g,'')+m[2])),
+                   alerts=all('.alert-danger,[role=alert].is--error').filter(e=>vis(e)&&e.innerText.trim()),
+                   od=all('form').filter(f=>f.method==='post'&&f.action===location.origin+'/checkout/order'),
+                   btn=all('button,input[type=submit]').filter(e=>e.type==='submit'&&vis(e)&&(od.includes(e.form)||/zahlungspflichtig bestellen|jetzt kaufen|kostenpflichtig bestellen/i.test(e.innerText))),
+                   fb=all('iframe').filter(e=>vis(e)&&/paypal/i.test(e.title+' '+e.name+' '+e.src)).length;
+                  return {card:pay.length===1&&/Kredit- oder Debitkarte/i.test(label),payVisible:/Kredit- oder Debitkarte/i.test(m.innerText),sameTotal:total.length>0&&total.every(v=>v===arguments[0]),forms:forms.length,shown:forms.some(vis),hosts:fields.map(g=>g.length),visible:frames.map(e=>!!e),fit:frames.map(ok),paypalFrames:fb,
+                    sdk:performance.getEntriesByType('resource').filter(r=>/\.paypal(?:objects)?\.com\/.*sdk\/js/.test(r.name)).length,
+                    terms:terms.length,accepted:terms.some(e=>e.checked),order:od.length,orderFit:btn.some(ok),disabled:btn.some(b=>b.disabled),alerts:alerts.length,
+                    folded:forms.some(f=>!!f.closest('.collapse:not(.show),details:not([open])')),hiddenParent:forms.some(f=>!!f.parentElement?.closest('[hidden],.d-none'))};
+                  """,expected)
+              stage('allowlisted visible cart choice')
+              require(option(BANK) is True and option(cc) is False)
+              expected=before[3]+dict(before[1])['bank']
+              try:
+                  stage('cart to card - remove skonto only')
+                  option(cc,True)
+                  a=settled(M,lambda x:x['pay']=='other' and x['ship']==0 and 'bank' not in dict(x['discounts']),32)
+                  require(option(cc) is True and sorted(a['discounts'])==sorted(v for v in before[1] if v[0]!='bank'))
+                  require(a['total']==expected and sorted((r['id'],r['amt'],r['n']) for r in rows())==before[0])
+                  report('CARTCARD verified items, free shipping, three discounts and no bank deduction')
+                  stage('open card review only')
+                  require(js("""const a=document.querySelector('main a.begin-checkout-btn');if(!a||!a.getClientRects().length||a.href!==location.origin+'/checkout/confirm'||a.matches('[aria-disabled=true],.disabled'))return false;
+                  setTimeout(()=>{if(location.pathname==='/checkout/cart'&&a.isConnected&&a.href===location.origin+'/checkout/confirm')a.click()},120);return true"""))
+                  wait("location.pathname==='/checkout/confirm'&&document.readyState==='complete'&&!!document.querySelector('main .checkout-aside-summary-list,main .tcinn-ac-mobile-summary-bar')",60)
+                  stage('check PayPal field containers only')
+                  time.sleep(1.5)
+                  first=frame_state()
+                  log('CARDSTART',first)
+                  if first['shown']:
+                      js("const f=document.querySelector('main #swag-paypal-acdc-form');if(f)f.scrollIntoView({block:'center',behavior:'instant'})")
+                  for i in range(20):
+                      time.sleep(.8)
+                      end=frame_state()
+                      if all(end['visible']):break
+                  time.sleep(1.6)
+                  end=frame_state()
+                  log('CARDFINAL',end)
+                  require(at('/checkout/confirm') and not end['accepted'])
+                  check('card selected with correct total',end['card'] and end['sameTotal'] and not end['alerts'])
+                  check('four visible card fields in bounds',all(end['visible']) and all(end['fit']))
+                  check('final controls without acceptance or purchase',end['terms']==1 and end['order']==1 and end['orderFit'])
+              finally:
+                  stage('restore QA session bank selection')
+                  nav(CART)
+                  require(sorted((r['id'],r['amt'],r['n']) for r in rows())==before[0])
+                  settled(M)
+                  if option(BANK) is not True:
+                      require(option(cc) is True)
+                      option(BANK,True)
+                  settled(M,lambda x:x['pay']==BANK and x['total']==before[3],34)
+                  require(snapshot()==before and option(BANK) is True)
+                  nav(CART)
+                  require(snapshot()==before and option(BANK) is True)
+                  report('UNCHANGED QA items, quantities, original bank selection, all discounts and totals verified after reload')
           def current_review():
               # Separate read-only test for seasonal prices. The exact December regression remains unchanged.
               global saved
@@ -722,6 +804,8 @@ jobs:
               require(known>=3 and len(set(i for i,v,n in items))==5 and amounts and balanced and gross>0 and fee==0)
               require(recognized and len(set(kinds))==len(kinds) and (method==BANK)==('bank' in kinds))
               require(snapshot()==saved and at('/checkout/cart'))
+              if os.getenv('QA_CARD_PREVIEW')=='yes':
+                  return card_only_preview()
               stage('verify direct non-order checkout link')
               require(js("""const b=document.querySelector('main a.begin-checkout-btn');return !!b&&!!b.getClientRects().length&&b.href===location.origin+'/checkout/confirm'&&!b.matches('[aria-disabled=true],.disabled')"""))
               try:
