@@ -736,6 +736,26 @@ jobs:
               """)
               log(label,status)
               require(not status['terms'])
+              if label in ('ADDRESSBANK','ADDRESSCARD'):
+                  # The single QA billing/shipping address has "Herr". Never write an address.
+                  # Some address layouts omit the salutation. Reject a conflicting displayed
+                  # value, Shopware's address blockers and invalid salutation controls.
+                  shown=js(r"""
+                  const visible=e=>e.getClientRects().length&&getComputedStyle(e).visibility!=='hidden',
+                  lines=[...document.querySelectorAll('main .address,main .address-personal,main .address-name')]
+                    .filter(e=>visible(e)&&!e.closest('dialog,.modal,.offcanvas'))
+                    .flatMap(e=>e.innerText.split(/\n/)).map(t=>t.trim()),
+                  values=lines.map(t=>t.match(/^(Herr|Frau|Divers)(?:\s|$)/i)?.[1]?.toLowerCase()).filter(Boolean);
+                  return {expected:values.includes('herr'),conflict:values.some(v=>v!=='herr')};
+                  """)
+                  missing=status['exactNoSalutation'] or 'salutation' in status['kind']
+                  invalid=any('salute' in t for t,_,_ in status['required']) or any('salute' in t for t in status['orderInvalid'])
+                  blocked=status['exactBilling'] or status['exactShipping'] or status['cartBlocked']
+                  ok=not (missing or invalid or blocked or shown['conflict'])
+                  log('SALUTATION',dict(method='card' if label=='ADDRESSCARD' else 'transfer',
+                      expectedShown=shown['expected'],conflict=shown['conflict'],missing=missing,
+                      invalidControl=invalid,addressBlocked=blocked,passed=ok))
+                  check('QA checkout accepts billing and shipping salutation '+label,ok)
           def card_only_preview():
               # QA session only. Cart selection, no account settings, no order, never enter a frame.
               require(not guest and TARGET=='iphone' and at('/checkout/cart'))
