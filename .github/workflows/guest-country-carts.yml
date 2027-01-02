@@ -13,7 +13,7 @@ jobs:
       fail-fast: false
       max-parallel: 2
       matrix:
-        include: ${{ fromJSON(contains(github.event.head_commit.message, '[full-guest]') && '[{"target":"android-phone","os":"ubuntu-24.04"},{"target":"safari","os":"macos-15-intel"},{"target":"chrome","os":"windows-2025"},{"target":"edge","os":"windows-2025"},{"target":"chrome","profile":"touch-layout","os":"windows-2025"},{"target":"iphone","os":"macos-15-intel"},{"target":"firefox","os":"windows-2025"}]' || contains(github.event.head_commit.message, '[rapid-guest]') && '[{"target":"safari","os":"macos-15-intel","series":"rapid"},{"target":"chrome","os":"windows-2025","series":"rapid"},{"target":"edge","os":"windows-2025","series":"rapid"},{"target":"chrome","profile":"touch-layout","os":"windows-2025","series":"rapid"},{"target":"firefox","os":"windows-2025","series":"rapid"}]' || '[{"target":"iphone","os":"macos-15","series":"confirm"}]') }}
+        include: ${{ fromJSON(contains(github.event.head_commit.message, '[full-guest]') && '[{"target":"android-phone","os":"ubuntu-24.04"},{"target":"safari","os":"macos-15-intel"},{"target":"chrome","os":"windows-2025"},{"target":"edge","os":"windows-2025"},{"target":"chrome","profile":"touch-layout","os":"windows-2025"},{"target":"iphone","os":"macos-15-intel"},{"target":"firefox","os":"windows-2025"}]' || contains(github.event.head_commit.message, '[rapid-guest]') && '[{"target":"safari","os":"macos-15-intel","series":"rapid"},{"target":"chrome","os":"windows-2025","series":"rapid"},{"target":"edge","os":"windows-2025","series":"rapid"},{"target":"chrome","profile":"touch-layout","os":"windows-2025","series":"rapid"},{"target":"firefox","os":"windows-2025","series":"rapid"}]' || '[{"target":"safari","os":"macos-15","series":"delivery"}]') }}
     concurrency:
       group: badart-guest-country-${{ matrix.profile || matrix.target }}
       cancel-in-progress: false
@@ -332,11 +332,11 @@ jobs:
                   check('single configuration and no redraw requests',counts==[1,0,0,0])
                   check('fits width',a['fit'])
                   check('stable checkout position',abs(dy)<=3)
-                  check('sum and postage',goods(a)+a['ship']==a['total'] and a['ship']=={DE:1750,BE:2350,NL:2350,CH:9500}[c])
+                  check('sum and postage',goods(a)+a['ship']==a['total'] and (a['ship']>0 if os.getenv('SERIES')=='delivery' else a['ship']=={DE:1750,BE:2350,NL:2350,CH:9500}[c]))
                   if k==O:
                       b=context(M,c,a['pay'])
                       check('same carts',all(a[t]==b[t] for t in ['items','ship','total','pay']))
-                  if os.getenv('SERIES') in ['profile','confirm']:slices(k,c,ms,frame)
+                  if os.getenv('SERIES') in ['profile','confirm','delivery']:slices(k,c,ms,frame)
                   report('TIME', 'main' if k==M else 'mini',c,ms,frame,'requests',','.join(map(str,counts)),'shift',dy,'fit',int(a['fit']),'cents',a['ship'],a['total'],'responseMs',net)
               return a
 
@@ -599,7 +599,7 @@ jobs:
               window.guestCartMethods[arguments[0]]=[country.value,ship.value,pay.value];
               return {redirect:at(e.redirectEnd),start:at(e.requestStart),first:at(e.responseStart),end:at(e.responseEnd),bytes:e.encodedBodySize||0,html:e.decodedBodySize||0,server:(e.serverTiming||[]).length}""",c)
               require(timings)
-              if os.getenv('SERIES')=='confirm':check('direct cart',timings['redirect'] in (None,0))
+              if os.getenv('SERIES') in ['confirm','delivery']:check('direct cart',timings['redirect'] in (None,0))
               report('CLOCK','main' if k==M else 'mini',c,set_ms,frame,json.dumps(timings,separators=(',',':')))
           def alternatives():
               # Normal guest form only. All method IDs come from previously validated storefront responses.
@@ -690,6 +690,26 @@ jobs:
               report('FRESH cart','matches',a['country']==name and a['native']==CC and a['total']=={DE:12715,NL:13499,BE:13499,CH:18714}[name])
               report('VARIANT quick check',direct_ok)
 
+          def sweep(k):
+              nav(CART)
+              popup()
+              a=payment(CC)
+              if a['country']!=DE:switch(M,DE)
+              if k==O:drawer()
+              countries=["Belgien","Bulgarien","Deutschland","Dänemark","Estland","Finnland","Frankreich","Griechenland","Irland","Italien","Kroatien","Lettland","Liechtenstein","Litauen","Luxemburg","Niederlande","Norwegen","Österreich","Polen","Portugal","Rumänien","Schweden","Schweiz","Slowakei","Slowenien","Spanien","Tschechien","Ungarn"]
+              require(len(set(countries))==len(countries)==28)
+              if k==O:countries=countries[::-1]
+              for c in countries:
+                  a=switch(k,c,True)
+                  hdr=js("""const s=document.querySelector('main select[name=countryId]');
+                  return [...document.querySelectorAll('header select[name=countryId]')].filter(x=>x.querySelector('option:checked') && [...x.options].some(o=>o.value===s.value)).map(x=>x.value===s.value)""")
+                  check('header selection',all(hdr))
+                  report('VERIFY standard', 'main' if k==M else 'mini',c,goods(a),a['ship'],a['total'],len(hdr),all(hdr))
+                  time.sleep(.65)
+              nav(CART)
+              b=context(M,countries[-1],CC)
+              check('saved after reload',all(a[t]==b[t] for t in ['items','ship','total','pay']))
+              report('VERIFY saved','main' if k==M else 'mini',countries[-1],b['ship'],b['total'])
           def series(k):
               nav(CART)
               popup()
@@ -744,6 +764,9 @@ jobs:
               a=settled(M)
               report('SCRIPTS sfw header checkout theme',js("""return ['sfw-improved-shipping-selection','devc-header-shipping-country','tcinn-advanced-checkout-plugin','zenit-platform-stratus'].map(x=>[...document.scripts].some(s=>s.src.includes(x)))"""))
               require(a['country']==DE and a['pay']==PP)
+              if os.getenv('SERIES')=='delivery':
+                  for k in (M,O):guarded('delivery '+k,lambda:sweep(k))
+                  return
               if os.getenv('SERIES')=='rapid':
                   for k in (M,O):guarded('rapid '+k,lambda:rapid(k))
                   return
