@@ -24,6 +24,7 @@ jobs:
       TARGET: ${{ matrix.target }}
       CONSENT: necessary
       IOS_BACKEND: native
+      QA_ADDRESS_SIGNALS: ${{ contains(github.event.head_commit.message, '[address-check]') && 'yes' || 'no' }}
       QA_CARD_PREVIEW: ${{ contains(github.event.head_commit.message, '[card-preview]') && 'yes' || 'no' }}
       QA_CURRENT_REVIEW: ${{ contains(github.event.head_commit.message, '[reconcile-current]') && 'yes' || 'no' }}
       QA_READ_REVIEW: ${{ contains(github.event.head_commit.message, '[review-signed]') && 'yes' || 'no' }}
@@ -704,6 +705,36 @@ jobs:
                   b=settled(M)
                   agree(a,b)
                   require(not guest or b['total']==140202)
+          def address_summary(label):
+              require(not guest and at('/checkout/confirm'))
+              status=js(r"""
+              const vis=e=>!!e&&!!e.getClientRects().length&&getComputedStyle(e).visibility!=='hidden',
+              all=s=>[...document.querySelectorAll(s)],nodes=all('.alert-warning,.alert-danger,.alert-info,[role=alert]').filter(e=>vis(e)&&e.innerText.trim()),
+              warn=nodes.filter(e=>e.matches('.alert-warning,.alert-danger')),what=warn.map(e=>e.innerText).join(' '),
+              tags={billing:/Rechnungsadresse|Rechnungsanschrift/i,shipping:/Lieferadresse|Versandadresse|Versandanschrift/i,
+                invalid:/nicht gültig|ungültig|unvollständig|nicht vollständig|fehlerhaft/i,blocked:/nicht (?:mehr )?möglich|gesperrt|nicht zulässig/i,
+                salutation:/Anrede/i,region:/Bundesland|[Ss]taat|Provinz/i,number:/Hausnummer|Haus-Nr/i,street:/Straße|Strasse/i,postcode:/Postleitzahl|\bPLZ\b/i,
+                phone:/Telefon|Rufnummer/i,city:/Stadt|Ortschaft|Wohnort/i,country:/\bLand\b|Länder/i,missing:/fehl|erforderlich|benötig|angeben|Pflicht/i,
+                email:/[Ee][ -]?[Mm]ail/,delivery:/Lieferung|Versandart/i,check:/prüfen|überprüf|kontrollieren/i,edit:/änder|korrigier|anpass/i,
+                save:/speicher/i,payment:/Zahlung|Bezahlung|PayPal/i,impossible:/nicht möglich|kann nicht|nicht abschließ/i,
+                max:/Zeichen|zu lang|überschreitet/i,location:/nicht gefunden|nicht ermittel|nicht verifizier|nicht bestätigen/i,age:/Alter|Geburtsdatum/i,
+                business:/Firma|Unternehmen|Steuer/i,member:/Konto|Anmeldung/i,postal:/Versandetikett|Adressfeld|Versandlabel|Länge/i},
+              classify=(s,pat)=>Object.keys(pat).filter(k=>pat[k].test(s)),
+              types={billing:/billing/i,shipping:/shipping/i,street:/street|addressLine/i,state:/countryState|stateId/i,country:/countryId/i,zipcode:/postal|zip/i,city:/city/i,company:/company/i,first:/firstName/i,last:/lastName/i,phone:/phone/i,mail:/email/i,salute:/salutation/i,terms:/tos|agb|term/i,checkout:/checkout|order/i,note:/comment|note/i,card:/card|credit/i,voucher:/voucher|code/i,search:/search/i,news:/newsletter/i,otherAddress:/address/i,captcha:/captcha/i},
+              required=all('main [required]').filter(e=>vis(e)&&e.validity?.valueMissing),
+              attr=e=>[e.name,e.id,e.autocomplete].filter(Boolean).join(' '),
+              button=all('button,input[type=submit]').find(e=>e.form?.action===location.origin+'/checkout/order'&&e.type==='submit'&&vis(e)),
+              order=button?.form,invalid=order?[...order.elements].filter(e=>e.willValidate&&!e.validity.valid):[];
+              return {notice:warn.length,warning:warn.filter(e=>e.matches('.alert-warning')).length,terms:all('input[name=tos],.tcinn-ac-confirm-tos input[type=checkbox]').some(e=>e.checked),
+                kind:classify(what,tags),required:required.map(e=>[classify(attr(e),types),['radio','checkbox','text','tel','select-one','email','number'].includes(e.type)?e.type:'other',e.form===order]),
+                orderInvalid:invalid.map(e=>classify(attr(e),types)),disabled:!!button?.disabled,
+                requiredCount:required.length,cartBlocked:!!button?.closest('.is-disabled,.is-blocked,[data-blocked]'),
+                cardFields:all('[id^="swag-paypal-acdc-form"]').length,
+                exactShipping:/Die gewählte Versandadresse ist nicht gültig oder unvollständig/i.test(what),
+                exactBilling:/Die gewählte Rechnungsadresse ist nicht gültig oder unvollständig/i.test(what),exactNoSalutation:/noch keine Anrede festgelegt/i.test(what),exactNoRegion:/noch kein Bundesland festgelegt/i.test(what)};
+              """)
+              log(label,status)
+              require(not status['terms'])
           def card_only_preview():
               # QA session only. Cart selection, no account settings, no order, never enter a frame.
               require(not guest and TARGET=='iphone' and at('/checkout/cart'))
@@ -801,6 +832,7 @@ jobs:
                   end=frame_state()
                   log('CARDFINAL',end)
                   log('VIEWFINAL',review_signals(False))
+                  if os.getenv('QA_ADDRESS_SIGNALS')=='yes':address_summary('ADDRESSCARD')
                   require(at('/checkout/confirm') and not end['accepted'])
                   check('card selected with correct total',end['card'] and end['sameTotal'] and not end['alerts'])
                   check('four visible card fields in bounds',all(end['visible']) and all(end['fit']))
@@ -837,8 +869,10 @@ jobs:
               require(known>=3 and len(set(i for i,v,n in items))==5 and amounts and balanced and gross>0 and fee==0)
               require(recognized and len(set(kinds))==len(kinds) and (method==BANK)==('bank' in kinds))
               require(snapshot()==saved and at('/checkout/cart'))
-              if os.getenv('QA_CARD_PREVIEW')=='yes':
+              contrast=os.getenv('QA_ADDRESS_SIGNALS')=='yes' and os.getenv('QA_CARD_PREVIEW')=='yes'
+              if os.getenv('QA_CARD_PREVIEW')=='yes' and not contrast:
                   return card_only_preview()
+              if contrast:require(method==BANK and len(rows())==5 and all(r['known'] for r in rows()))
               stage('verify direct non-order checkout link')
               require(js("""const b=document.querySelector('main a.begin-checkout-btn');return !!b&&!!b.getClientRects().length&&b.href===location.origin+'/checkout/confirm'&&!b.matches('[aria-disabled=true],.disabled')"""))
               try:
@@ -860,6 +894,7 @@ jobs:
                   return {total:bill.length>0&&bill.every(v=>v===arguments[0]),selected:arguments[1]?/Banküberweisung|Skonto/i.test(pay):/PayPal/i.test(pay),orderButton:!!target,orderTarget:anchored,cardOption:/Kredit- oder Debitkarte/i.test(txt),terms:!!m.querySelector('.tcinn-ac-confirm-tos input[type=checkbox],input[name=tos]'),blocked:!!target?.disabled,position:!!target&&target.getBoundingClientRect().right<=innerWidth+2&&target.getBoundingClientRect().left>=-2};
                   """,gross,method==BANK)
                   log('CURRENTREVIEW',status)
+                  if contrast:address_summary('ADDRESSBANK')
                   check('same test payment and reconciled total',status['selected'] and status['total'])
                   require(at('/checkout/confirm'))
               finally:
@@ -867,6 +902,9 @@ jobs:
                   wait(lambda:len(rows())==5)
                   require(snapshot()==saved)
                   report('UNCHANGED QA items, quantities, payment, discounts and totals verified')
+              if contrast:
+                  require(not issues and snapshot()==saved)
+                  return card_only_preview()
           def test():
               global saved
               nav(CART)
