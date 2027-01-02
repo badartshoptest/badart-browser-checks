@@ -723,11 +723,42 @@ jobs:
                       p.value=os[0].value;p.dispatchEvent(new Event('change',{bubbles:true}));
                   }
                   return already;""",name,do)
+              def review_signals(allow_expand=False):
+                  require(at('/checkout/confirm'))
+                  return js(r"""
+                  if(location.origin!=='https://www.badart-shop.de'||location.pathname!=='/checkout/confirm')throw Error('scope');
+                  const q=s=>[...document.querySelectorAll(s)],vis=e=>!!e&&!!e.getClientRects().length&&getComputedStyle(e).visibility!=='hidden'&&e.getBoundingClientRect().width>0&&e.getBoundingClientRect().height>0;
+                  const text=document.body.innerText,match=(s,r)=>q(s).filter(e=>vis(e)&&r.test(e.innerText)).length;
+                  const p=q('input[name=paymentMethodId]:checked').find(e=>/Kredit- oder Debitkarte/i.test(e.labels?.[0]?.textContent||''));
+                  const folded=p?.closest('.collapse:not(.show),details:not([open])'),toggle=q('button[type=button][data-bs-toggle=collapse],a[data-bs-toggle=collapse],button[type=button][aria-expanded=false]').filter(b=>{
+                  const target=b.getAttribute('data-bs-target')||b.getAttribute('href')||('#'+b.getAttribute('aria-controls'));
+                  if(!/^#[a-zA-Z][\w-]*$/.test(target)||!vis(b)||b.hasAttribute('formaction')||b.matches('[disabled]')||b.getAttribute('aria-expanded')==='true'||/kaufen|bestellen|bezahlen|weiter|bestätigen|zahlen|abschlie/i.test(b.innerText))return false;
+                  const box=document.getElementById(target.slice(1));return box&&!vis(box)&&box.contains(p)&&/payment|zahlung/i.test(target+' '+b.innerText)});
+                  const fields=q('[id^="swag-paypal-acdc-form"]'),ifr=q('iframe'),scripts=q('script[src]').filter(e=>/paypal.*sdk\/js/.test(e.src)),error=q('.alert.alert-danger,.alert.alert-warning').filter(vis),hints=error.map(e=>e.innerText).join(' ');
+                  const controls=q('button,input[type=submit]').filter(vis),order=controls.filter(b=>b.form?.action===location.origin+'/checkout/order'&&b.type==='submit');
+                  const labels=(s,r)=>q(s).some(e=>vis(e)&&r.test(e.innerText||'')),paytext=q('.payment-method,.payment-method-description,.checkout-confirm-card-payment,[class*="payment-method"],[class*="payment-information"]').filter(vis).map(e=>e.innerText).join(' ');
+                  const result={selected:!!p,checkedVisible:vis(p)||vis(p?.labels?.[0]),blockCollapsed:!!folded,expandLinks:toggle.length,
+                      formAnywhere:fields.length,fieldFrames:q('[id^="swag-paypal-acdc-form-"] iframe').length,template:q('template').some(t=>!!t.content.querySelector('[id^="swag-paypal-acdc-form"]')),allFrames:ifr.length,
+                      paypalFrames:ifr.filter(e=>/paypal/i.test(e.src+' '+e.name+' '+e.title)).length,directCard:q('input[autocomplete^="cc-"]').filter(vis).length,
+                      sdkScripts:scripts.length,visibleSdk:scripts.filter(e=>e.type!=='text/plain').length,
+                      acdc:q('[data-swag-paypal-acdc],[data-swag-paypal-acdc-fields],[data-swag-paypal-acdc-fields-options],[data-swag-paypal-acdc-options]').length,
+                      ppMarkup:q('[data-swag-paypal-checkout-button], [data-swag-paypal-checkout-button-options], [name=paypalOrderId], #paypalOrderId').length,external:/(weitergeleitet|Weiterleitung|nach (?:der|dem) Bestellung|externe Zah|Zahlungsseite)/i.test(paytext),
+                      later:/(zahlungsdaten|kartendaten|zahlungsinformationen|Kreditkartennummer|Karteninhaber|Kartennummer|Prüfnummer|Ablaufdatum)/i.test(text),
+                      notice:error.length,order:order.length,disabled:order.some(e=>e.disabled),termsAccepted:q('input[name=tos],.tcinn-ac-confirm-tos input[type=checkbox]').some(e=>e.checked),
+                      addr:/Adresse|Anschrift|Straße|Postleitzahl/i.test(hints),stock:/Bestand|verfügbar|lieferbar/i.test(hints),promo:/Rabatt|Gutschein/i.test(hints),min:/Mindest|Höchst|Warenwert/i.test(hints),
+                      paymentWarn:/(Zahl|karte|PayPal)/i.test(hints),change:labels('button,a',/Zahlungsart ändern|Zahlungsmethode ändern|Zahlungsart wechseln/i),requiredEmpty:q('main [required]').filter(e=>vis(e)&&e.type!=='checkbox'&&e.validity?.valueMissing).length,
+                      changePage:!!p?.closest('form[action*="/checkout/configure"]'),edit:match('button[type=button],a',/^Ändern$/i),event:'none'};
+                  if(arguments[0]&&p&&!result.termsAccepted&&fields.length===0){
+                    if(toggle.length===1){result.event='expand';toggle[0].click()}
+                    else if(folded?.tagName==='DETAILS'&&!folded.open&&vis(folded.querySelector(':scope > summary'))){result.event='show-details';folded.open=true}
+                    else if(vis(p.labels?.[0])){p.labels[0].scrollIntoView({block:'center',behavior:'instant'});result.event='scroll'}
+                  }
+                  return result;""",allow_expand)
               def frame_state():
                   require(at('/checkout/confirm'))
                   return js(r"""
                   const m=document.querySelector('main'),all=s=>[...m.querySelectorAll(s)],vis=e=>!!e&&!!e.getClientRects().length&&getComputedStyle(e).visibility!=='hidden'&&e.getBoundingClientRect().width>0&&e.getBoundingClientRect().height>0;
-                  const forms=all('#swag-paypal-acdc-form'),fields=['cardholder','cardnumber','expiration','cvv'].map(k=>all('#swag-paypal-acdc-form-'+k+' iframe')),
+                  const forms=[...document.querySelectorAll('#swag-paypal-acdc-form')],fields=['cardholder','cardnumber','expiration','cvv'].map(k=>[...document.querySelectorAll('#swag-paypal-acdc-form-'+k+' iframe')]),
                    frames=fields.map(list=>list.find(vis)),ok=e=>vis(e)&&e.getBoundingClientRect().left>=-2&&e.getBoundingClientRect().right<=innerWidth+2,
                    pay=all('input[name=paymentMethodId]:checked'),label=pay[0]?.labels?.[0]?.textContent||'',
                    terms=all('.tcinn-ac-confirm-tos input[type=checkbox],input[name=tos]'),
@@ -759,6 +790,7 @@ jobs:
                   time.sleep(1.5)
                   first=frame_state()
                   log('CARDSTART',first)
+                  log('VIEWFIRST',review_signals(True))
                   if first['shown']:
                       js("const f=document.querySelector('main #swag-paypal-acdc-form');if(f)f.scrollIntoView({block:'center',behavior:'instant'})")
                   for i in range(20):
@@ -768,6 +800,7 @@ jobs:
                   time.sleep(1.6)
                   end=frame_state()
                   log('CARDFINAL',end)
+                  log('VIEWFINAL',review_signals(False))
                   require(at('/checkout/confirm') and not end['accepted'])
                   check('card selected with correct total',end['card'] and end['sameTotal'] and not end['alerts'])
                   check('four visible card fields in bounds',all(end['visible']) and all(end['fit']))
