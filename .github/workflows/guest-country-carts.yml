@@ -13,7 +13,7 @@ jobs:
       fail-fast: false
       max-parallel: 2
       matrix:
-        include: ${{ fromJSON(contains(github.event.head_commit.message, '[review-guest]') && '[{"target":"iphone","os":"macos-15","series":"review"},{"target":"chrome","os":"windows-2025","series":"review","profile":"touch-layout"},{"target":"safari","os":"macos-15-intel","series":"review"},{"target":"firefox","os":"windows-2025","series":"review"}]' || contains(github.event.head_commit.message, '[native-profile]') && '[{"target":"chrome","os":"windows-2025","series":"after","profile":"touch-layout"},{"target":"chrome","os":"windows-2025","series":"pairs","profile":"articles-cart"}]' || contains(github.event.head_commit.message, '[shop-after]') && '[{"target":"iphone","os":"macos-15","series":"after"},{"target":"chrome","os":"windows-2025","series":"after","profile":"touch-layout"},{"target":"safari","os":"macos-15-intel","series":"after"},{"target":"firefox","os":"windows-2025","series":"after"}]' || contains(github.event.head_commit.message, '[trust-firefox]') && '[{"target":"firefox","profile":"narrow-firefox","os":"windows-2025","series":"trust"}]' || contains(github.event.head_commit.message, '[trust-mobile]') && '[{"target":"iphone","os":"macos-15","series":"trust"},{"target":"chrome","profile":"touch-layout","os":"windows-2025","series":"trust"},{"target":"firefox","profile":"narrow-firefox","os":"windows-2025","series":"trust"},{"target":"safari","os":"macos-15-intel","series":"trust"}]' || contains(github.event.head_commit.message, '[cart-minus]') && '[{"target":"iphone","os":"macos-15","series":"minus"},{"target":"chrome","profile":"touch-layout","os":"windows-2025","series":"minus"},{"target":"safari","os":"macos-15-intel","series":"minus"}]' || contains(github.event.head_commit.message, '[cart-parse-pairs]') && '[{"target":"safari","os":"macos-15-intel","series":"compare"},{"target":"iphone","os":"macos-15","series":"compare"}]' || contains(github.event.head_commit.message, '[check-ios-input]') && '[{"target":"iphone","profile":"ios-cal","os":"macos-15","series":"calibrate"},{"target":"iphone","profile":"ios-xcuitest","os":"macos-15","series":"calibrate"}]' || contains(github.event.head_commit.message, '[guest-ios-link]') && '[{"target":"iphone","os":"macos-15","series":"ioslink"},{"target":"safari","os":"macos-15-intel","series":"origin"},{"target":"iphone","profile":"ios-large","os":"macos-15","series":"ioslink"}]' || contains(github.event.head_commit.message, '[full-guest]') && '[{"target":"android-phone","os":"ubuntu-24.04"},{"target":"safari","os":"macos-15-intel"},{"target":"chrome","os":"windows-2025"},{"target":"edge","os":"windows-2025"},{"target":"chrome","profile":"touch-layout","os":"windows-2025"},{"target":"iphone","os":"macos-15-intel"},{"target":"firefox","os":"windows-2025"}]' || contains(github.event.head_commit.message, '[rapid-guest]') && '[{"target":"safari","os":"macos-15-intel","series":"rapid"},{"target":"chrome","os":"windows-2025","series":"rapid"},{"target":"edge","os":"windows-2025","series":"rapid"},{"target":"chrome","profile":"touch-layout","os":"windows-2025","series":"rapid"},{"target":"firefox","os":"windows-2025","series":"rapid"}]' || '[{"target":"safari","os":"macos-15-intel","series":"confirm"},{"target":"chrome","os":"windows-2025","series":"confirm"}]') }}
+        include: ${{ fromJSON(contains(github.event.head_commit.message, '[review-reverse]') && '[{"target":"iphone","os":"macos-15","series":"review"},{"target":"safari","os":"macos-15-intel","series":"review"}]' || contains(github.event.head_commit.message, '[review-guest]') && '[{"target":"iphone","os":"macos-15","series":"review"},{"target":"chrome","os":"windows-2025","series":"review","profile":"touch-layout"},{"target":"safari","os":"macos-15-intel","series":"review"},{"target":"firefox","os":"windows-2025","series":"review"}]' || contains(github.event.head_commit.message, '[native-profile]') && '[{"target":"chrome","os":"windows-2025","series":"after","profile":"touch-layout"},{"target":"chrome","os":"windows-2025","series":"pairs","profile":"articles-cart"}]' || contains(github.event.head_commit.message, '[shop-after]') && '[{"target":"iphone","os":"macos-15","series":"after"},{"target":"chrome","os":"windows-2025","series":"after","profile":"touch-layout"},{"target":"safari","os":"macos-15-intel","series":"after"},{"target":"firefox","os":"windows-2025","series":"after"}]' || contains(github.event.head_commit.message, '[trust-firefox]') && '[{"target":"firefox","profile":"narrow-firefox","os":"windows-2025","series":"trust"}]' || contains(github.event.head_commit.message, '[trust-mobile]') && '[{"target":"iphone","os":"macos-15","series":"trust"},{"target":"chrome","profile":"touch-layout","os":"windows-2025","series":"trust"},{"target":"firefox","profile":"narrow-firefox","os":"windows-2025","series":"trust"},{"target":"safari","os":"macos-15-intel","series":"trust"}]' || contains(github.event.head_commit.message, '[cart-minus]') && '[{"target":"iphone","os":"macos-15","series":"minus"},{"target":"chrome","profile":"touch-layout","os":"windows-2025","series":"minus"},{"target":"safari","os":"macos-15-intel","series":"minus"}]' || contains(github.event.head_commit.message, '[cart-parse-pairs]') && '[{"target":"safari","os":"macos-15-intel","series":"compare"},{"target":"iphone","os":"macos-15","series":"compare"}]' || contains(github.event.head_commit.message, '[check-ios-input]') && '[{"target":"iphone","profile":"ios-cal","os":"macos-15","series":"calibrate"},{"target":"iphone","profile":"ios-xcuitest","os":"macos-15","series":"calibrate"}]' || contains(github.event.head_commit.message, '[guest-ios-link]') && '[{"target":"iphone","os":"macos-15","series":"ioslink"},{"target":"safari","os":"macos-15-intel","series":"origin"},{"target":"iphone","profile":"ios-large","os":"macos-15","series":"ioslink"}]' || contains(github.event.head_commit.message, '[full-guest]') && '[{"target":"android-phone","os":"ubuntu-24.04"},{"target":"safari","os":"macos-15-intel"},{"target":"chrome","os":"windows-2025"},{"target":"edge","os":"windows-2025"},{"target":"chrome","profile":"touch-layout","os":"windows-2025"},{"target":"iphone","os":"macos-15-intel"},{"target":"firefox","os":"windows-2025"}]' || contains(github.event.head_commit.message, '[rapid-guest]') && '[{"target":"safari","os":"macos-15-intel","series":"rapid"},{"target":"chrome","os":"windows-2025","series":"rapid"},{"target":"edge","os":"windows-2025","series":"rapid"},{"target":"chrome","profile":"touch-layout","os":"windows-2025","series":"rapid"},{"target":"firefox","os":"windows-2025","series":"rapid"}]' || '[{"target":"safari","os":"macos-15-intel","series":"confirm"},{"target":"chrome","os":"windows-2025","series":"confirm"}]') }}
     concurrency:
       group: badart-guest-country-${{ matrix.profile || matrix.target }}
       cancel-in-progress: false
@@ -23,6 +23,7 @@ jobs:
       SERIES: ${{ matrix.series || 'full' }}
       TARGET: ${{ matrix.target }}
       PROFILE: ${{ matrix.profile || '' }}
+      QA_REVERSE: ${{ contains(github.event.head_commit.message, '[review-reverse]') && 'yes' || 'no' }}
       CONSENT: necessary
       IOS_BACKEND: ${{ matrix.profile == 'ios-xcuitest' && 'appium' || 'native' }}
       PYTHONUTF8: '1'
@@ -1162,6 +1163,9 @@ jobs:
               all_cards=[(DE,CC),(NL,CC),(BE,CC),(AT,CC),(FR,CC),(CH,CC)]
               paylist=[(DE,PP),(DE,BANK),(DE,'Apple Pay'),(DE,'Google Pay'),(DE,'Rechnung'),(DE,'SEPA'),(DE,'Später'),(NL,'iDEAL'),(BE,'Bancontact'),(AT,'eps')]
               if TARGET=='iphone':paylist=[(DE,'Apple Pay'),(DE,PP),(DE,BANK),(NL,'iDEAL'),(BE,'Bancontact'),(AT,'eps')]
+              reverse=os.getenv('QA_REVERSE')=='yes'
+              if reverse:
+                  paylist=[(DE,'Rechnung'),(DE,'SEPA'),(DE,'Später'),(DE,'Google Pay')] if TARGET=='iphone' else []
               countries={DE:12715,NL:13499,BE:13499,AT:13407,FR:12747,CH:18714}
               def route(c,pay,index):
                   stage('guest visit '+c+' '+pay)
@@ -1174,6 +1178,9 @@ jobs:
                   stage('read method '+pay)
                   labels=js("return [...document.querySelector('main select[id^=badart-payment-choice-]').options].filter(e=>!e.disabled).map(e=>e.textContent.trim())")
                   choices=[v for v in labels if v.lower().startswith(pay.lower()) or (pay=='Rechnung' and 'rechnung' in v.lower()) or (pay==BANK and 'banküberweisung' in v.lower())]
+                  if not choices and reverse and TARGET=='iphone' and pay=='Google Pay':
+                      report('WALLET unavailable on iOS',pay)
+                      return
                   if len(choices)!=1:report('MISSING',c,pay,len(labels))
                   require(len(choices)==1)
                   if pay==BANK:
@@ -1184,7 +1191,7 @@ jobs:
                   expected=12386 if pay==BANK else countries[c]
                   stage('cart item and total')
                   require(a['total']==expected and a['fit'])
-                  where=O if index%2 else M
+                  where=O if bool(index%2)!=reverse else M
                   if where==O:drawer()
                   b=settled(where,lambda x:x['pay']==a['pay'] and x['country']==c)
                   require(b['total']==expected and b['ship']==a['ship'])
@@ -1198,6 +1205,10 @@ jobs:
                   const c=f?.querySelector('[name=countryId]'),p=f?.querySelector('[name=paymentMethodId]'),s=f?.querySelector('[name=shippingMethodId]');
                   return [c?.value,p?.value,s?.value]""")
                   require(all(ids))
+                  if reverse:
+                      def unobstructed(btn):
+                          return js("""const a=arguments[0],r=a.getBoundingClientRect(),x=Math.round(r.left+r.width*.5),y=Math.round(r.top+r.height*.5);return x>0&&y>0&&x<innerWidth&&y<innerHeight&&a.contains(document.elementFromPoint(x,y))""",btn)
+                      entry=unobstructed(link)
                   stage('guest navigation')
                   require(at('/checkout/cart') and link.get_attribute('href')==BASE+'/checkout/confirm')
                   js("""sessionStorage.removeItem('qaLinkClick');let b=arguments[0];
@@ -1252,6 +1263,13 @@ jobs:
                       b=snapshot()
                       check('card stays selected',all(b[t] for t in ['payment','shipping','billing','amount','review','enabled']) and b['alerts']==0)
                       report('STABLE',c,b['payment'],b['amount'],b['alerts'],b['frames'],b['sdk'])
+                  if reverse:
+                      nxt=js("""const b=document.querySelector('main #tcinn-ac-checkout-submit-btn');if(!b||b.type!=='submit'||b.form?.action!==location.origin+'/account/register')return null;b.scrollIntoView({block:'center',behavior:'instant'});return b;""")
+                      require(nxt)
+                      time.sleep(.6)
+                      leave=unobstructed(nxt)
+                      report('HITTEST',c,pay,'mini' if where==O else 'main',entry,leave)
+                      check('cart and guest form button centers unobstructed',entry and leave)
                   require(at('/checkout/register'))
                   stage('cart persistence')
                   nav(CART)
