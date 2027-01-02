@@ -26,6 +26,7 @@ jobs:
       IOS_BACKEND: native
       QA_EXISTING_CHOICE: ${{ contains(github.event.head_commit.message, '[existing-qa]') && 'yes' || 'no' }}
       QA_ADDRESS_SIGNALS: ${{ contains(github.event.head_commit.message, '[address-check]') && 'yes' || 'no' }}
+      QA_NEUTRAL: ${{ contains(github.event.head_commit.message, '[neutral-default]') && 'yes' || 'no' }}
       QA_CARD_PREVIEW: ${{ contains(github.event.head_commit.message, '[card-preview]') && 'yes' || 'no' }}
       QA_CURRENT_REVIEW: ${{ contains(github.event.head_commit.message, '[reconcile-current]') && 'yes' || 'no' }}
       QA_READ_REVIEW: ${{ contains(github.event.head_commit.message, '[review-signed]') && 'yes' || 'no' }}
@@ -737,7 +738,8 @@ jobs:
               log(label,status)
               require(not status['terms'])
               if label in ('ADDRESSBANK','ADDRESSCARD'):
-                  # The single QA billing/shipping address has "Herr". Never write an address.
+                  # QA address verified separately. Never edit a stored address in the browser test.
+                  neutral=os.getenv('QA_NEUTRAL')=='yes'
                   # Some address layouts omit the salutation. Reject a conflicting displayed
                   # value, Shopware's address blockers and invalid salutation controls.
                   shown=js(r"""
@@ -745,15 +747,16 @@ jobs:
                   lines=[...document.querySelectorAll('main .address,main .address-personal,main .address-name')]
                     .filter(e=>visible(e)&&!e.closest('dialog,.modal,.offcanvas'))
                     .flatMap(e=>e.innerText.split(/\n/)).map(t=>t.trim()),
-                  values=lines.map(t=>t.match(/^(Herr|Frau|Divers)(?:\s|$)/i)?.[1]?.toLowerCase()).filter(Boolean);
-                  return {expected:values.includes('herr'),conflict:values.some(v=>v!=='herr')};
-                  """)
+                  values=lines.map(t=>t.match(/^(Herr|Frau|Divers|Keine Angabe)(?:\s|$)/i)?.[1]?.toLowerCase()).filter(Boolean),
+                  expected=arguments[0]?'keine angabe':'herr';
+                  return {expected:values.includes(expected),conflict:values.some(v=>v!==expected)};
+                  """,neutral)
                   missing=status['exactNoSalutation'] or 'salutation' in status['kind']
                   invalid=any('salute' in t for t,_,_ in status['required']) or any('salute' in t for t in status['orderInvalid'])
                   blocked=status['exactBilling'] or status['exactShipping'] or status['cartBlocked']
                   ok=not (missing or invalid or blocked or shown['conflict'])
                   log('SALUTATION',dict(method='card' if label=='ADDRESSCARD' else 'transfer',
-                      expectedShown=shown['expected'],conflict=shown['conflict'],missing=missing,
+                      neutralMode=neutral,expectedShown=shown['expected'],conflict=shown['conflict'],missing=missing,
                       invalidControl=invalid,addressBlocked=blocked,passed=ok))
                   check('QA checkout accepts billing and shipping salutation '+label,ok)
           def card_only_preview():
@@ -944,6 +947,11 @@ jobs:
                   check('card selected with correct total',end['card'] and end['sameTotal'] and not end['alerts'])
                   check('four visible card fields in bounds',all(end['visible']) and all(end['fit']))
                   check('final controls without acceptance or purchase',end['terms']==1 and end['order']==1 and end['orderFit'])
+                  if os.getenv('QA_NEUTRAL')=='yes':
+                      check('one active card form and enabled order control before entry',
+                            end['forms']==1 and end['shown'] and not end['disabled'] and not end['accepted'])
+                      check('four visible PayPal frames within device width',
+                            len(end['visible'])==4 and all(end['fit']) and end['paypalFrames']>=4)
               finally:
                   stage('restore QA session bank selection')
                   nav(CART)
