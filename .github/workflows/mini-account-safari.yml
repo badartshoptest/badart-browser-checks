@@ -24,6 +24,7 @@ jobs:
       TARGET: ${{ matrix.target }}
       CONSENT: necessary
       IOS_BACKEND: native
+      QA_READ_REVIEW: ${{ contains(github.event.head_commit.message, '[review-signed]') && 'yes' || 'no' }}
       PYTHONUTF8: '1'
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
@@ -669,6 +670,25 @@ jobs:
               check('summary prepared before DOM ready '+name,0<state['firstPass'] and state['ahead']>=0)
               check('LIVE version and no blue shipping warning '+name,state['marker'] and not state['blue'])
               check('viewport and no errors '+name,state['excess']<=2 and not state['errors'] and not state['terms'] and state['total'])
+          def inspect_confirm():
+              stage('read-only final controls without purchase')
+              require(not guest and at('/checkout/confirm'))
+              status=js(r"""
+              const m=document.querySelector('main'),all=s=>[...m.querySelectorAll(s)],vis=e=>!!e&&!!e.getClientRects().length&&getComputedStyle(e).visibility!=='hidden',
+              fit=e=>vis(e)&&e.getBoundingClientRect().right<=innerWidth+2&&e.getBoundingClientRect().left>=-2,
+              forms=all('form').filter(f=>f.method==='post'&&f.action===location.origin+'/checkout/order'),
+              buttons=all('button,input[type=submit]').filter(e=>e.type==='submit'&&vis(e)&&(forms.includes(e.form)||/zahlungspflichtig bestellen|jetzt kaufen|kostenpflichtig bestellen/i.test(e.innerText))),
+              p=all('input[name=paymentMethodId]'),card=p.find(e=>/Kredit- oder Debitkarte/i.test(e.labels?.[0]?.textContent||'')),
+              terms=all('input[type=checkbox]').filter(e=>/tos|agb|terms/i.test([e.id,e.name,e.className].join(' '))||e.closest('.tcinn-ac-confirm-tos')),
+              total=all('dd.checkout-aside-summary-total,.tcinn-ac-mobile-summary-grandtotal').map(e=>e.textContent.match(/([\d.]+),(\d{2})\s*€/)).filter(Boolean).map(m=>Number(m[1].replace(/\./g,'')+m[2]));
+              return {form:forms.length,buttons:buttons.length,fit:buttons.some(fit),disabled:buttons.some(b=>b.disabled),
+                terms:terms.length,accepted:terms.some(e=>e.checked),amount:total.length>0&&total.every(v=>v===arguments[0]),bank:/Banküberweisung|Skonto/i.test(m.innerText),
+                methods:p.length,card:!!card,cardEnabled:!!card&&!card.disabled,alerts:all('.alert-danger,[role=alert].is--error').filter(e=>vis(e)&&e.innerText.trim()).length};
+              """,saved[3])
+              log('FINALCONTROLS',status)
+              check('checkout order control in bounds',status['form']==1 and status['buttons']>=1 and status['fit'])
+              check('amount no alert or acceptance',status['amount'] and status['bank'] and status['alerts']==0 and not status['accepted'])
+              require(at('/checkout/confirm'))
           def perf_checks():
               for i in range(1,6 if TARGET=="safari" else 4):
                   stage('cart layout and timing '+str(i))
@@ -685,10 +705,16 @@ jobs:
           def test():
               global saved
               nav(CART)
+              stage('verify unchanged QA fixture before read-only review')
               saved=snapshot()
+              log('FIXTURE',{'empty':saved is None,'itemsMatch':bool(saved and len(saved[0])==5),'totalsMatch':bool(saved and saved[3:]==(702225,0))})
               require(saved is not None and saved[2]==BANK and len(saved[0])==5 and saved[3:]==(702225,0) and all(n==1 for i,v,n in saved[0]))
               require(sorted(k for k,v in saved[1])==['bank','bonus','x10','x15'])
-              try:perf_checks()
+              try:
+                  if os.getenv('QA_READ_REVIEW')=='yes':
+                      receipt(settled(M))
+                      inspect_confirm()
+                  else:perf_checks()
               finally:
                   nav(CART)
                   wait(lambda:len(rows())==5)
