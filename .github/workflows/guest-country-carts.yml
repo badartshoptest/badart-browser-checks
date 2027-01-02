@@ -13,7 +13,7 @@ jobs:
       fail-fast: false
       max-parallel: 2
       matrix:
-        include: ${{ fromJSON(contains(github.event.head_commit.message, '[cart-parse-pairs]') && '[{"target":"safari","os":"macos-15-intel","series":"compare"},{"target":"iphone","os":"macos-15","series":"compare"}]' || contains(github.event.head_commit.message, '[check-ios-input]') && '[{"target":"iphone","profile":"ios-cal","os":"macos-15","series":"calibrate"},{"target":"iphone","profile":"ios-xcuitest","os":"macos-15","series":"calibrate"}]' || contains(github.event.head_commit.message, '[guest-ios-link]') && '[{"target":"iphone","os":"macos-15","series":"ioslink"},{"target":"safari","os":"macos-15-intel","series":"origin"},{"target":"iphone","profile":"ios-large","os":"macos-15","series":"ioslink"}]' || contains(github.event.head_commit.message, '[full-guest]') && '[{"target":"android-phone","os":"ubuntu-24.04"},{"target":"safari","os":"macos-15-intel"},{"target":"chrome","os":"windows-2025"},{"target":"edge","os":"windows-2025"},{"target":"chrome","profile":"touch-layout","os":"windows-2025"},{"target":"iphone","os":"macos-15-intel"},{"target":"firefox","os":"windows-2025"}]' || contains(github.event.head_commit.message, '[rapid-guest]') && '[{"target":"safari","os":"macos-15-intel","series":"rapid"},{"target":"chrome","os":"windows-2025","series":"rapid"},{"target":"edge","os":"windows-2025","series":"rapid"},{"target":"chrome","profile":"touch-layout","os":"windows-2025","series":"rapid"},{"target":"firefox","os":"windows-2025","series":"rapid"}]' || '[{"target":"safari","os":"macos-15-intel","series":"confirm"},{"target":"chrome","os":"windows-2025","series":"confirm"}]') }}
+        include: ${{ fromJSON(contains(github.event.head_commit.message, '[cart-minus]') && '[{"target":"iphone","os":"macos-15","series":"minus"},{"target":"chrome","profile":"touch-layout","os":"windows-2025","series":"minus"},{"target":"safari","os":"macos-15-intel","series":"minus"}]' || contains(github.event.head_commit.message, '[cart-parse-pairs]') && '[{"target":"safari","os":"macos-15-intel","series":"compare"},{"target":"iphone","os":"macos-15","series":"compare"}]' || contains(github.event.head_commit.message, '[check-ios-input]') && '[{"target":"iphone","profile":"ios-cal","os":"macos-15","series":"calibrate"},{"target":"iphone","profile":"ios-xcuitest","os":"macos-15","series":"calibrate"}]' || contains(github.event.head_commit.message, '[guest-ios-link]') && '[{"target":"iphone","os":"macos-15","series":"ioslink"},{"target":"safari","os":"macos-15-intel","series":"origin"},{"target":"iphone","profile":"ios-large","os":"macos-15","series":"ioslink"}]' || contains(github.event.head_commit.message, '[full-guest]') && '[{"target":"android-phone","os":"ubuntu-24.04"},{"target":"safari","os":"macos-15-intel"},{"target":"chrome","os":"windows-2025"},{"target":"edge","os":"windows-2025"},{"target":"chrome","profile":"touch-layout","os":"windows-2025"},{"target":"iphone","os":"macos-15-intel"},{"target":"firefox","os":"windows-2025"}]' || contains(github.event.head_commit.message, '[rapid-guest]') && '[{"target":"safari","os":"macos-15-intel","series":"rapid"},{"target":"chrome","os":"windows-2025","series":"rapid"},{"target":"edge","os":"windows-2025","series":"rapid"},{"target":"chrome","profile":"touch-layout","os":"windows-2025","series":"rapid"},{"target":"firefox","os":"windows-2025","series":"rapid"}]' || '[{"target":"safari","os":"macos-15-intel","series":"confirm"},{"target":"chrome","os":"windows-2025","series":"confirm"}]') }}
     concurrency:
       group: badart-guest-country-${{ matrix.profile || matrix.target }}
       cancel-in-progress: false
@@ -233,13 +233,13 @@ jobs:
               if not js("return !!document.querySelector('.cart-offcanvas.show')"):
                   time.sleep(1.4)
                   popup()
-                  if os.getenv('SERIES') in ['mobile','calibrate','compare'] and TARGET=='iphone':
+                  if os.getenv('SERIES') in ['mobile','calibrate','compare','minus'] and TARGET=='iphone':
                       stage('visible mobile header')
                       wait('document.readyState==="complete" && !!document.querySelector(".header-cart-btn")')
                       js("window.scrollTo(0,0)")
                       time.sleep(1.7)
                       popup()
-                  if os.getenv('PROFILE')=='touch-layout' or (os.getenv('SERIES') in ['mobile','calibrate','compare'] and TARGET=='iphone'):
+                  if os.getenv('PROFILE')=='touch-layout' or (os.getenv('SERIES') in ['mobile','calibrate','compare','minus'] and TARGET=='iphone'):
                       wait('document.readyState!=="loading"&&!!document.querySelector(".header-cart-btn")')
                       stage('header touch')
                       pt=wait(lambda:js("""for(const e of document.querySelectorAll('[data-off-canvas-cart] a.header-cart-btn')){
@@ -254,7 +254,7 @@ jobs:
                           require(header)
                           trusted_tap(header,pt)
                       else:tap_action(pt).perform()
-                      if os.getenv('SERIES') in ['mobile','calibrate','compare'] and TARGET=='iphone':
+                      if os.getenv('SERIES') in ['mobile','calibrate','compare','minus'] and TARGET=='iphone':
                           time.sleep(2.5)
                           # Only setup. Use the visible button when no tap ever reached the header.
                           if at('/checkout/cart') and js("return !sessionStorage.getItem('qaHeader')&&!document.querySelector('.cart-offcanvas')"):
@@ -869,6 +869,68 @@ jobs:
               b=context(M,countries[-1],CC)
               check('saved after reload',all(a[t]==b[t] for t in ['items','ship','total','pay']))
               report('VERIFY saved','main' if k==M else 'mini',countries[-1],b['ship'],b['total'])
+          def check_minus(pid):
+              require(added=={pid} and at('/checkout/cart'))
+              style="/* BADART 2027-01-02 | Minus bei Mindestmenge im Hauptwarenkorb sichtbar lassen. */\nbody.is-ctl-checkout.is-act-cartpage main .line-item-product .line-item-quantity-group button.js-btn-minus.tcinn-ac-qty-at-min:disabled {\n    background-color: transparent !important;\n    border-color: transparent !important;\n}\nbody.is-ctl-checkout.is-act-cartpage main .line-item-product .line-item-quantity-group button.js-btn-minus.tcinn-ac-qty-at-min:disabled .icon.icon-minus,\nbody.is-ctl-checkout.is-act-cartpage main .line-item-product .line-item-quantity-group button.js-btn-minus.tcinn-ac-qty-at-min:disabled .icon.icon-minus svg {\n    color: inherit !important;\n    fill: currentColor !important;\n}"
+              def shape(k):
+                  return js("""const g=document.querySelector(arguments[0]+' .line-item-product .line-item-quantity-group');
+                  if(!g)return null;
+                  const b=g.querySelector('button.js-btn-minus'),p=g.querySelector('button.js-btn-plus'),i=g.querySelector('input[name=quantity]');
+                  const look=e=>{const el=e.querySelector('.icon svg'),s=getComputedStyle(e),t=getComputedStyle(el),r=e.getBoundingClientRect();
+                    return [t.color,t.fill,s.backgroundColor,s.borderTopColor,s.borderBottomColor,Number(s.opacity),Number(t.opacity),t.visibility,Math.round(r.width),Math.round(r.height)]};
+                  if(!b||!i||!p||!b.getClientRects().length)return null;
+                  return {qty:Number(i.value),min:Number(i.min),off:b.disabled,aria:b.getAttribute('aria-disabled'),plus:p.disabled,marker:b.classList.contains('tcinn-ac-qty-at-min'),minusStyle:look(b),plusStyle:look(p)};
+                  """,k)
+              def verified(a,n):
+                  return bool(a and a['qty']==n and a['off']==(n==1) and not a['plus'] and (n>1 or a['aria']=='true') and a['minusStyle'][:8]==a['plusStyle'][:8] and a['minusStyle'][5:8]==[1,1,'visible'] and min(a['minusStyle'][-2:])>24)
+              def at_count(n,enter=False):
+                  a=settled(M,lambda x:len(x['items'])==1 and x['items'][0][0]==n and {t['id'] for t in rows()}=={pid} and rows()[0]['n']==n,25)
+                  wait(lambda:shaped(n),8)
+                  b=shape(M)
+                  live=verified(b,n)
+                  report('MINUS live',n,live,json.dumps(b,separators=(',',':')))
+                  # Preview only inside this anonymous browser. Never touch the disabled state.
+                  js("""document.getElementById('qa-minus-preview')?.remove();
+                  const f=document.createElement('style');f.id='qa-minus-preview';f.textContent=arguments[0];document.head.append(f);""",style)
+                  after=shape(M)
+                  ok=verified(after,n) and after['minusStyle'][8:]==b['minusStyle'][8:] and b['plusStyle']==after['plusStyle'] and (n==1 or after==b)
+                  report('MINUS preview',n,ok,after['minusStyle'],after['off'])
+                  check('minimum control and button style',ok)
+                  if n==1 and after['off']:
+                      js("""const b=document.querySelector('main .line-item-product .js-btn-minus');if(!b.disabled)throw Error('minimum');b.click()""")
+                      time.sleep(.48)
+                      check('minimum remains one',len(rows())==1 and rows()[0]['n']==1 and shape(M)['qty']==1)
+                  js("document.getElementById('qa-minus-preview')?.remove()")
+                  if enter:return (a['total'],a['items'],a['ship'])
+                  return live
+              def shaped(n):
+                  try:
+                      b=shape(M)
+                      return b and b['qty']==n and b['off']==(n==1)
+                  except WebDriverException:return False
+              def step_qty(n):
+                  require(pid in added and n in (1,2) and len(rows())==1 and rows()[0]['id']==pid)
+                  stage('guest quantity button to '+str(n))
+                  js("""const b=document.querySelector('main .line-item-product '+arguments[0]),q=b?.closest('.line-item-quantity-group')?.querySelector('input[name=quantity]');
+                  if(!q||!b||b.disabled||q.form?.action!==location.origin+'/checkout/line-item/change-quantity/'+arguments[1]||Number(q.value)!==arguments[2])throw Error('quantity safety');
+                  b.click()""",'.js-btn-plus' if n==2 else '.js-btn-minus',pid,3-n)
+              stage('minus one')
+              initial=at_count(1,True)
+              step_qty(2)
+              at_count(2)
+              step_qty(1)
+              restored=at_count(1,True)
+              check('same totals after 1-2-1',initial==restored)
+              report('QTY restored price',initial==restored)
+              nav(CART)
+              popup()
+              at_count(1)
+              drawer()
+              before=shape(O)
+              js("""const e=document.createElement('style');e.id='qa-minus-preview';e.textContent=arguments[0];document.head.append(e)""",style)
+              check('no change in drawer',before==shape(O) and before['qty']==1 and before['minusStyle'][:2]==before['plusStyle'][:2])
+              report('MINUS drawer unchanged',shape(O)==before,'values',before)
+              js("document.getElementById('qa-minus-preview')?.remove()")
           def parse_pairs(k):
               # Only inside the isolated browser. Never intercept a request, change a server
               # response, alter a selection or navigate to checkout. The full body is received.
@@ -998,6 +1060,9 @@ jobs:
               a=settled(M)
               report('SCRIPTS sfw header checkout theme',js("""return ['sfw-improved-shipping-selection','devc-header-shipping-country','tcinn-advanced-checkout-plugin','zenit-platform-stratus'].map(x=>[...document.scripts].some(s=>s.src.includes(x)))"""))
               require(a['country']==DE and a['pay']==PP)
+              if os.getenv('SERIES')=='minus':
+                  guarded('minus at minimum',lambda:check_minus(anchor))
+                  return
               if os.getenv('SERIES')=='calibrate':
                   for k in (O,M):
                       for plain in (True,False):guarded('control '+k if plain else 'checkout '+k,lambda:one_click(k,NL,CC,plain=plain))
