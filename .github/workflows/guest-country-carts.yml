@@ -13,7 +13,7 @@ jobs:
       fail-fast: false
       max-parallel: 2
       matrix:
-        include: ${{ fromJSON(contains(github.event.head_commit.message, '[full-guest]') && '[{"target":"android-phone","os":"ubuntu-24.04"},{"target":"safari","os":"macos-15-intel"},{"target":"chrome","os":"windows-2025"},{"target":"edge","os":"windows-2025"},{"target":"chrome","profile":"touch-layout","os":"windows-2025"},{"target":"iphone","os":"macos-15-intel"},{"target":"firefox","os":"windows-2025"}]' || contains(github.event.head_commit.message, '[rapid-guest]') && '[{"target":"safari","os":"macos-15-intel","series":"rapid"},{"target":"chrome","os":"windows-2025","series":"rapid"},{"target":"edge","os":"windows-2025","series":"rapid"},{"target":"chrome","profile":"touch-layout","os":"windows-2025","series":"rapid"},{"target":"firefox","os":"windows-2025","series":"rapid"}]' || '[{"target":"safari","os":"macos-15","series":"delivery"}]') }}
+        include: ${{ fromJSON(contains(github.event.head_commit.message, '[full-guest]') && '[{"target":"android-phone","os":"ubuntu-24.04"},{"target":"safari","os":"macos-15-intel"},{"target":"chrome","os":"windows-2025"},{"target":"edge","os":"windows-2025"},{"target":"chrome","profile":"touch-layout","os":"windows-2025"},{"target":"iphone","os":"macos-15-intel"},{"target":"firefox","os":"windows-2025"}]' || contains(github.event.head_commit.message, '[rapid-guest]') && '[{"target":"safari","os":"macos-15-intel","series":"rapid"},{"target":"chrome","os":"windows-2025","series":"rapid"},{"target":"edge","os":"windows-2025","series":"rapid"},{"target":"chrome","profile":"touch-layout","os":"windows-2025","series":"rapid"},{"target":"firefox","os":"windows-2025","series":"rapid"}]' || '[{"target":"safari","os":"macos-15","series":"delivery"},{"target":"iphone","os":"macos-15","series":"mobile"}]') }}
     concurrency:
       group: badart-guest-country-${{ matrix.profile || matrix.target }}
       cancel-in-progress: false
@@ -221,7 +221,13 @@ jobs:
               if not js("return !!document.querySelector('.cart-offcanvas.show')"):
                   time.sleep(1.4)
                   popup()
-                  if os.getenv('PROFILE')=='touch-layout':
+                  if os.getenv('SERIES')=='mobile':
+                      stage('visible mobile header')
+                      wait('document.readyState==="complete" && !!document.querySelector(".header-cart-btn")')
+                      js("window.scrollTo(0,0)")
+                      time.sleep(1.7)
+                      popup()
+                  if os.getenv('PROFILE')=='touch-layout' or os.getenv('SERIES')=='mobile':
                       wait('document.readyState!=="loading"&&!!document.querySelector(".header-cart-btn")')
                       stage('header touch')
                       pt=wait(lambda:js("""for(const e of document.querySelectorAll('[data-off-canvas-cart] a.header-cart-btn')){
@@ -232,6 +238,13 @@ jobs:
                       js("""sessionStorage.removeItem('qaHeader');
                       window.addEventListener('click',e=>sessionStorage.setItem('qaHeader',JSON.stringify([e.isTrusted,!!e.target.closest('a.header-cart-btn'),e.defaultPrevented])),{once:true})""")
                       tap_action(pt).perform()
+                      if os.getenv('SERIES')=='mobile':
+                          time.sleep(2.5)
+                          # Only setup. Use the visible button when no tap ever reached the header.
+                          if at('/checkout/cart') and js("return !sessionStorage.getItem('qaHeader')&&!document.querySelector('.cart-offcanvas')"):
+                              report('NOTE header tap absent, public header activation for setup only')
+                              js("""const a=document.elementFromPoint(arguments[0],arguments[1])?.closest('a.header-cart-btn');
+                              if(!a||a.href!==location.origin+'/checkout/cart')throw Error('header changed');a.click()""",*pt)
                   else:
                       a=wait(lambda:js("""return [...document.querySelectorAll('[data-off-canvas-cart] a.header-cart-btn')].find(e=>e.getClientRects().length&&e.href===location.origin+'/checkout/cart')||null"""),12)
                       js("if(arguments[0].href===location.origin+'/checkout/cart')arguments[0].click()",a)
@@ -268,7 +281,7 @@ jobs:
               return wait(poll,seconds)
           def goods(a):return sum(i[1] for i in a['items'])
           def context(k,c,pay):
-              return settled(k,lambda x:x['country']==c and x['method']=='Standardversand '+c and x['pay']==pay and (k==O or x['native']==pay))
+              return settled(k,lambda x:x['country']==c and x['method'] in ('Standardversand '+c,'Standardversand '+{'Slowakei':'Slowakische Republik','Tschechien':'Tschechische Republik'}.get(c,c)) and x['pay']==pay and (k==O or x['native']==pay))
           def payment(pay):
               stage('payment choice')
               a=settled(M)
@@ -305,7 +318,7 @@ jobs:
           }else{
             const obs=new MutationObserver(()=>{
               if(saved||!r.isConnected||box.getAttribute('aria-busy')==='true'||s.value!==o.value||r.querySelector('.ba-land-note'))return;
-              if(document.querySelector('main select[name=shippingMethodId] option:checked')?.textContent.trim()!=='Standardversand '+label)return;
+              if(![label,({'Slowakei':'Slowakische Republik','Tschechien':'Tschechische Republik'}[label]||label)].some(n=>document.querySelector('main select[name=shippingMethodId] option:checked')?.textContent.trim()==='Standardversand '+n))return;
               saved=true;obs.disconnect();
               const set=Math.round(performance.now()-start);
               requestAnimationFrame(()=>{const end=Math.round(performance.now()-start);const seen=entries();window.badartGuestQA=[set,end,seen.map(x=>x[0]),seen.find(x=>x[0]==='/checkout/configure')?.[1]||0,Math.round(a.getBoundingClientRect().top+(mini?0:scrollY)-begin)]});
@@ -336,7 +349,7 @@ jobs:
                   if k==O:
                       b=context(M,c,a['pay'])
                       check('same carts',all(a[t]==b[t] for t in ['items','ship','total','pay']))
-                  if os.getenv('SERIES') in ['profile','confirm','delivery']:slices(k,c,ms,frame)
+                  if os.getenv('SERIES') in ['profile','confirm','delivery','mobile']:slices(k,c,ms,frame)
                   report('TIME', 'main' if k==M else 'mini',c,ms,frame,'requests',','.join(map(str,counts)),'shift',dy,'fit',int(a['fit']),'cents',a['ship'],a['total'],'responseMs',net)
               return a
 
@@ -498,8 +511,15 @@ jobs:
               xy=wait(lambda:js("""const a=arguments[0],r=a.getBoundingClientRect(),x=Math.round(r.left+r.width*.45),y=Math.round(r.top+r.height*.5);return a.contains(document.elementFromPoint(x,y))?[x,y]:null""",link),8)
               stage('one click')
               touch=(TARGET=='iphone' and os.getenv('IOS_BACKEND')=='native') or os.getenv('PROFILE')=='touch-layout'
+              if os.getenv('SERIES')=='mobile':touch=False
               if touch and not control:
                   finger=tap_action(xy)
+              if os.getenv('SERIES')=='mobile':
+                  js("""sessionStorage.removeItem('qaTapType');
+                  const a=arguments[0];
+                  for(const type of ['pointerdown','touchstart','click'])window.addEventListener(type,e=>{
+                      if(a.contains(e.target)&&!sessionStorage.getItem('qaTapType'))sessionStorage.setItem('qaTapType',JSON.stringify([type,e.isTrusted]));
+                  },{once:true,capture:true});""",link)
               if rapid_mode:fast_sequence(k,True)
               else:start_change(k,c,True)
               try:
@@ -526,6 +546,7 @@ jobs:
               const matches=arguments[1]==='Banküberweisung -3%'?/Banküberweisung|Vorkasse/i.test(payment):payment.startsWith(arguments[1]);
               return [ship.startsWith('Standardversand '+arguments[0]),matches,totals,JSON.parse(sessionStorage.getItem('qaGuestTap')||'null')];""",c,pay),16)
               correct,selected,totals,tap=evidence
+              if os.getenv('SERIES')=='mobile':report('NOTE native mobile event',js("return JSON.parse(sessionStorage.getItem('qaTapType')||'null')"))
               charge={DE:12715,NL:13499,BE:13499,CH:18714}[c] if pay!=BANK else {DE:12386,BE:13165}[c]
               same=correct and selected and set(totals)=={charge}
               if control:
@@ -599,7 +620,7 @@ jobs:
               window.guestCartMethods[arguments[0]]=[country.value,ship.value,pay.value];
               return {redirect:at(e.redirectEnd),start:at(e.requestStart),first:at(e.responseStart),end:at(e.responseEnd),bytes:e.encodedBodySize||0,html:e.decodedBodySize||0,server:(e.serverTiming||[]).length}""",c)
               require(timings)
-              if os.getenv('SERIES') in ['confirm','delivery']:check('direct cart',timings['redirect'] in (None,0))
+              if os.getenv('SERIES') in ['confirm','delivery','mobile']:check('direct cart',timings['redirect'] in (None,0))
               report('CLOCK','main' if k==M else 'mini',c,set_ms,frame,json.dumps(timings,separators=(',',':')))
           def alternatives():
               # Normal guest form only. All method IDs come from previously validated storefront responses.
@@ -764,6 +785,11 @@ jobs:
               a=settled(M)
               report('SCRIPTS sfw header checkout theme',js("""return ['sfw-improved-shipping-selection','devc-header-shipping-country','tcinn-advanced-checkout-plugin','zenit-platform-stratus'].map(x=>[...document.scripts].some(s=>s.src.includes(x)))"""))
               require(a['country']==DE and a['pay']==PP)
+              if os.getenv('SERIES')=='mobile':
+                  # Native iOS driver clicks with independent event evidence for the real checkout link.
+                  for k in (O,M):guarded('timings '+k,lambda:series(k))
+                  for k in (O,M):guarded('checkout '+k,lambda:one_click(k,NL,CC))
+                  return
               if os.getenv('SERIES')=='delivery':
                   for k in (M,O):guarded('delivery '+k,lambda:sweep(k))
                   return
