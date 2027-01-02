@@ -886,12 +886,16 @@ jobs:
               def at_count(n,enter=False):
                   a=settled(M,lambda x:len(x['items'])==1 and x['items'][0][0]==n and {t['id'] for t in rows()}=={pid} and rows()[0]['n']==n,25)
                   wait(lambda:shaped(n),8)
+                  # Wait for the theme's colour transition, then measure the deployed stylesheet.
+                  time.sleep(.65)
                   b=shape(M)
                   live=verified(b,n)
                   report('MINUS live',n,live,json.dumps(b,separators=(',',':')))
-                  # Preview only inside this anonymous browser. Never touch the disabled state.
+                  check('deployed control visually matches',live)
+                  # Check idempotence in the isolated browser. Never change the disabled state.
                   js("""document.getElementById('qa-minus-preview')?.remove();
                   const f=document.createElement('style');f.id='qa-minus-preview';f.textContent=arguments[0];document.head.append(f);""",style)
+                  time.sleep(.65)
                   after=shape(M)
                   ok=verified(after,n) and after['minusStyle'][8:]==b['minusStyle'][8:] and b['plusStyle']==after['plusStyle'] and (n==1 or after==b)
                   report('MINUS preview',n,ok,after['minusStyle'],after['off'])
