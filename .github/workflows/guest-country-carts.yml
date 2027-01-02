@@ -13,7 +13,7 @@ jobs:
       fail-fast: false
       max-parallel: 2
       matrix:
-        include: ${{ fromJSON(contains(github.event.head_commit.message, '[guest-ios-link]') && '[{"target":"iphone","os":"macos-15","series":"ioslink"},{"target":"safari","os":"macos-15-intel","series":"origin"},{"target":"iphone","profile":"ios-large","os":"macos-15","series":"ioslink"}]' || contains(github.event.head_commit.message, '[full-guest]') && '[{"target":"android-phone","os":"ubuntu-24.04"},{"target":"safari","os":"macos-15-intel"},{"target":"chrome","os":"windows-2025"},{"target":"edge","os":"windows-2025"},{"target":"chrome","profile":"touch-layout","os":"windows-2025"},{"target":"iphone","os":"macos-15-intel"},{"target":"firefox","os":"windows-2025"}]' || contains(github.event.head_commit.message, '[rapid-guest]') && '[{"target":"safari","os":"macos-15-intel","series":"rapid"},{"target":"chrome","os":"windows-2025","series":"rapid"},{"target":"edge","os":"windows-2025","series":"rapid"},{"target":"chrome","profile":"touch-layout","os":"windows-2025","series":"rapid"},{"target":"firefox","os":"windows-2025","series":"rapid"}]' || '[{"target":"safari","os":"macos-15-intel","series":"confirm"},{"target":"chrome","os":"windows-2025","series":"confirm"}]') }}
+        include: ${{ fromJSON(contains(github.event.head_commit.message, '[check-ios-input]') && '[{"target":"iphone","profile":"ios-cal","os":"macos-15","series":"calibrate"},{"target":"iphone","profile":"ios-xcuitest","os":"macos-15","series":"calibrate"}]' || contains(github.event.head_commit.message, '[guest-ios-link]') && '[{"target":"iphone","os":"macos-15","series":"ioslink"},{"target":"safari","os":"macos-15-intel","series":"origin"},{"target":"iphone","profile":"ios-large","os":"macos-15","series":"ioslink"}]' || contains(github.event.head_commit.message, '[full-guest]') && '[{"target":"android-phone","os":"ubuntu-24.04"},{"target":"safari","os":"macos-15-intel"},{"target":"chrome","os":"windows-2025"},{"target":"edge","os":"windows-2025"},{"target":"chrome","profile":"touch-layout","os":"windows-2025"},{"target":"iphone","os":"macos-15-intel"},{"target":"firefox","os":"windows-2025"}]' || contains(github.event.head_commit.message, '[rapid-guest]') && '[{"target":"safari","os":"macos-15-intel","series":"rapid"},{"target":"chrome","os":"windows-2025","series":"rapid"},{"target":"edge","os":"windows-2025","series":"rapid"},{"target":"chrome","profile":"touch-layout","os":"windows-2025","series":"rapid"},{"target":"firefox","os":"windows-2025","series":"rapid"}]' || '[{"target":"safari","os":"macos-15-intel","series":"confirm"},{"target":"chrome","os":"windows-2025","series":"confirm"}]') }}
     concurrency:
       group: badart-guest-country-${{ matrix.profile || matrix.target }}
       cancel-in-progress: false
@@ -233,13 +233,13 @@ jobs:
               if not js("return !!document.querySelector('.cart-offcanvas.show')"):
                   time.sleep(1.4)
                   popup()
-                  if os.getenv('SERIES')=='mobile':
+                  if os.getenv('SERIES') in ['mobile','calibrate']:
                       stage('visible mobile header')
                       wait('document.readyState==="complete" && !!document.querySelector(".header-cart-btn")')
                       js("window.scrollTo(0,0)")
                       time.sleep(1.7)
                       popup()
-                  if os.getenv('PROFILE')=='touch-layout' or os.getenv('SERIES')=='mobile':
+                  if os.getenv('PROFILE')=='touch-layout' or os.getenv('SERIES') in ['mobile','calibrate']:
                       wait('document.readyState!=="loading"&&!!document.querySelector(".header-cart-btn")')
                       stage('header touch')
                       pt=wait(lambda:js("""for(const e of document.querySelectorAll('[data-off-canvas-cart] a.header-cart-btn')){
@@ -249,8 +249,12 @@ jobs:
                       }return null"""),10)
                       js("""sessionStorage.removeItem('qaHeader');
                       window.addEventListener('click',e=>sessionStorage.setItem('qaHeader',JSON.stringify([e.isTrusted,!!e.target.closest('a.header-cart-btn'),e.defaultPrevented])),{once:true})""")
-                      tap_action(pt).perform()
-                      if os.getenv('SERIES')=='mobile':
+                      if os.getenv('SERIES')=='calibrate':
+                          header=js("return document.elementFromPoint(arguments[0],arguments[1])?.closest('a.header-cart-btn')",*pt)
+                          require(header)
+                          trusted_tap(header,pt)
+                      else:tap_action(pt).perform()
+                      if os.getenv('SERIES') in ['mobile','calibrate']:
                           time.sleep(2.5)
                           # Only setup. Use the visible button when no tap ever reached the header.
                           if at('/checkout/cart') and js("return !sessionStorage.getItem('qaHeader')&&!document.querySelector('.cart-offcanvas')"):
@@ -361,7 +365,7 @@ jobs:
                   if k==O:
                       b=context(M,c,a['pay'])
                       check('same carts',all(a[t]==b[t] for t in ['items','ship','total','pay']))
-                  if os.getenv('SERIES') in ['profile','confirm','delivery','mobile','body','ioslink','origin']:slices(k,c,ms,frame)
+                  if os.getenv('SERIES') in ['profile','confirm','delivery','mobile','body','ioslink','origin','calibrate']:slices(k,c,ms,frame)
                   report('TIME', 'main' if k==M else 'mini',c,ms,frame,'requests',','.join(map(str,counts)),'shift',dy,'fit',int(a['fit']),'cents',a['ship'],a['total'],'responseMs',net)
               return a
 
@@ -454,6 +458,63 @@ jobs:
               require(plans)
               return min(plans,key=lambda t:t[0])[1]
 
+          input_method='element'
+          def trusted_tap(element,xy):
+              if input_method=='element':element.click()
+              elif input_method=='coordinates':tap_action(xy).perform()
+              else:
+                  from selenium.webdriver.common.action_chains import ActionChains
+                  require(input_method=='mouse')
+                  ActionChains(d,duration=120).move_to_element(element).pause(.12).click().perform()
+          def input_control():
+              # Isolate the driver on a plain page, without the shop or third-party scripts.
+              from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
+              from threading import Thread
+              global input_method
+              class LocalPage(BaseHTTPRequestHandler):
+                  def log_message(self,*a):pass
+                  def do_GET(self):
+                      if self.path!='/test':
+                          self.send_error(404)
+                          return
+                      data=b"""<!doctype html><html lang="en"><head><title>Input control</title>
+                      <meta name="viewport" content="width=device-width,initial-scale=1">
+                      <style>a{box-sizing:border-box;position:fixed;left:8%;top:calc(50% - 25px);width:84%;height:50px;background:navy;color:white;text-align:center;line-height:50px}</style>
+                      </head><body><a id="button" href="#opened">Test link</a></body></html>"""
+                      self.send_response(200)
+                      self.send_header('Content-Type','text/html; charset=utf-8')
+                      self.send_header('Content-Length',str(len(data)))
+                      self.send_header('Cache-Control','no-store')
+                      self.end_headers()
+                      self.wfile.write(data)
+              with ThreadingHTTPServer(('127.0.0.1',0),LocalPage) as local:
+                  Thread(target=local.serve_forever,daemon=True).start()
+                  try:
+                      url=f'http://127.0.0.1:{local.server_port}/test'
+                      d.get(url)
+                      btn=wait(lambda:js("return document.getElementById('button')"),12)
+                      require(d.current_url==url)
+                      js("""window.qaLog=[];
+                      for(const kind of ['pointerdown','pointerup','pointercancel','touchstart','touchend','touchcancel','click'])
+                      window.addEventListener(kind,e=>window.qaLog.push([kind,e.isTrusted,e.target.id==='button']),{capture:true,passive:true})""")
+                      time.sleep(1.0)
+                      for method in ['element','mouse','coordinates']:
+                          input_method=method
+                          js("window.qaLog=[];history.replaceState(null,'','/test')")
+                          xy=js("""const a=arguments[0],r=a.getBoundingClientRect(),x=Math.round(r.x+r.width/2),y=Math.round(r.y+r.height/2);
+                          return document.elementFromPoint(x,y)===a?[x,y]:null""",btn)
+                          require(xy)
+                          try:trusted_tap(btn,xy)
+                          except WebDriverException as e:report('PROBE_EXCEPTION',method,type(e).__name__)
+                          time.sleep(1.2)
+                          opened,events=js("return [location.hash==='#opened',window.qaLog.slice(-16)]")
+                          hits=[n for n,real,ok in events if real and ok]
+                          passed=opened and hits.count('click')==1 and not any('cancel' in x for x in hits)
+                          report('PLAIN_LINK',os.getenv('IOS_BACKEND'),method,'success',passed,'opened',opened,'events',events)
+                          if passed:return True
+                      return False
+                  finally:
+                      local.shutdown()
           def tap_action(xy):
               from selenium.webdriver.common.actions.action_builder import ActionBuilder
               from selenium.webdriver.common.actions.pointer_input import PointerInput
@@ -535,9 +596,9 @@ jobs:
                   return a.contains(document.elementFromPoint(x,y))?[x,y]:null""",link),6)
                   report('NOTE ready',k,'settled' if plain else 'pending',xy)
                   touch=True
-              direct_ios=os.getenv('SERIES')=='ioslink'
+              direct_ios=os.getenv('SERIES') in ['ioslink','calibrate']
               if direct_ios:
-                  require(TARGET=='iphone' and os.getenv('IOS_BACKEND')=='native' and not control and not rapid_mode)
+                  require(TARGET=='iphone' and os.getenv('IOS_BACKEND') in ('native','appium') and not control and not rapid_mode)
                   # Let SafariDriver translate an element click into a single gesture.
                   # Do not reuse a low-level pointer source across navigations.
                   touch=False
@@ -561,6 +622,7 @@ jobs:
                       # Separate diagnostic on a fresh page. Never credit this to touch input.
                       require(TARGET=='iphone' and not rapid_mode)
                       js("""const a=arguments[0];if(a?.isConnected&&a.href===location.origin+'/checkout/confirm')a.click();else throw Error('missing checkout')""",link)
+                  elif os.getenv('SERIES')=='calibrate':trusted_tap(link,xy)
                   elif touch:finger.perform()
                   else:link.click()
                   stage('verify checkout')
@@ -667,7 +729,7 @@ jobs:
               window.guestCartMethods[arguments[0]]=[country.value,ship.value,pay.value];
               return {redirect:at(e.redirectEnd),start:at(e.requestStart),first:at(e.responseStart),end:at(e.responseEnd),bytes:e.encodedBodySize||0,html:e.decodedBodySize||0,server:(e.serverTiming||[]).length}""",c)
               require(timings)
-              if os.getenv('SERIES') in ['confirm','delivery','mobile','ioslink','origin']:check('direct cart',timings['redirect'] in (None,0))
+              if os.getenv('SERIES') in ['confirm','delivery','mobile','ioslink','origin','calibrate']:check('direct cart',timings['redirect'] in (None,0))
               report('CLOCK','main' if k==M else 'mini',c,set_ms,frame,json.dumps(timings,separators=(',',':')))
           def alternatives():
               # Normal guest form only. All method IDs come from previously validated storefront responses.
@@ -844,7 +906,7 @@ jobs:
               stage('browser')
               require(BASE=='https://www.badart-shop.de' and TARGET in ['iphone','safari','chrome','firefox','edge','android-phone'])
               from urllib3.exceptions import ReadTimeoutError
-              attempts=3 if TARGET=='iphone' else 1
+              attempts=3 if TARGET=='iphone' and os.getenv('IOS_BACKEND')=='native' else 1
               for attempt in range(attempts):
                   try:
                       d=create_driver()
@@ -871,6 +933,13 @@ jobs:
                   d.set_page_load_timeout(65)
                   d.set_script_timeout(20)
               report('BROWSER',os.getenv("PROFILE") or TARGET,*[safe_text(caps.get(k,'unknown')) for k in ['browserName','browserVersion','platformName','platformVersion']])
+              if os.getenv('SERIES')=='calibrate':
+                  stage('input control before storefront')
+                  require(TARGET=='iphone')
+                  if not input_control():
+                      report('BLOCKED trusted input failed on plain link. No shop visit.')
+                      check('independent input control',False)
+                      return
               stage('storefront')
               go('/checkout/cart')
               width,height,touch,ios,android=js('return [innerWidth,innerHeight,navigator.maxTouchPoints,/iPhone/.test(navigator.userAgent),/Android/.test(navigator.userAgent)]')
@@ -885,6 +954,10 @@ jobs:
               a=settled(M)
               report('SCRIPTS sfw header checkout theme',js("""return ['sfw-improved-shipping-selection','devc-header-shipping-country','tcinn-advanced-checkout-plugin','zenit-platform-stratus'].map(x=>[...document.scripts].some(s=>s.src.includes(x)))"""))
               require(a['country']==DE and a['pay']==PP)
+              if os.getenv('SERIES')=='calibrate':
+                  for k in (O,M):
+                      for plain in (True,False):guarded('control '+k if plain else 'checkout '+k,lambda:one_click(k,NL,CC,plain=plain))
+                  return
               if os.getenv('SERIES')=='ioslink':
                   for k in (M,O):guarded('timings '+k,lambda:series(k))
                   for k in (M,O):
