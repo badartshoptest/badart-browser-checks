@@ -24,6 +24,7 @@ jobs:
       TARGET: ${{ matrix.target }}
       PROFILE: ${{ matrix.profile || '' }}
       QA_SALUTATION: ${{ contains(github.event.head_commit.message, '[salutation-qa]') && 'yes' || 'no' }}
+      QA_NEUTRAL: ${{ contains(github.event.head_commit.message, '[neutral-default]') && 'yes' || 'no' }}
       QA_REVERSE: ${{ contains(github.event.head_commit.message, '[review-reverse]') && 'yes' || 'no' }}
       CONSENT: necessary
       IOS_BACKEND: ${{ matrix.profile == 'ios-xcuitest' && 'appium' || 'native' }}
@@ -1160,7 +1161,8 @@ jobs:
 
           def guest_salutation(label, choose=False):
               """Use only the unsent guest form. Log booleans, never values or identifiers."""
-              require(at('/checkout/register') and label in ('Herr','Frau','Divers'))
+              require(at('/checkout/register') and label in ('Herr','Frau','Divers','Keine Angabe'))
+              require(not choose or label!='Keine Angabe')
               return js(r"""
               const [label,choose]=arguments,main=document.querySelector('main');
               const f=main?.querySelector('#tcinn-ac-checkout-submit-btn')?.form;
@@ -1182,7 +1184,12 @@ jobs:
               }
               const match=control&&native.value===opt[0].value;
               const sent=match?new FormData(f).getAll('salutationId'):[];
-              return {control,selected:!!(r?r.checked:visible(native))&&match,formEntry:sent.length===1&&sent[0]===native.value,
+              const controls=[native,r].filter(Boolean);
+              const optional=control&&controls.every(e=>!e.required&&e.getAttribute('aria-required')!=='true'&&
+                !e.validity.valueMissing&&[...e.labels||[]].every(l=>!l.textContent.includes('*')));
+              const wrap=native?.closest('.form-group'),mandatory=wrap&&[...wrap.querySelectorAll('legend,.form-label,.form-required-label')].some(l=>visible(l)&&l.textContent.includes('*'));
+              const available=['Frau','Herr','Divers','Firma'].every(t=>[...native?.options||[]].some(o=>!o.disabled&&o.value&&o.textContent.trim()===t));
+              return {control,optional:!!optional&&!mandatory,available,selected:!!(r?r.checked:visible(native))&&match,formEntry:sent.length===1&&sent[0]===native.value,
                  neutralOffered:!!native&&[...native.options].some(o=>!o.disabled&&!!o.value&&/^(Keine Angabe|Ohne Anrede|Keine Anrede)$/i.test(o.textContent.trim()))};
               """,label,choose)
 
@@ -1195,7 +1202,10 @@ jobs:
               reverse=os.getenv('QA_REVERSE')=='yes'
               if reverse:
                   paylist=[(DE,'Rechnung'),(DE,'SEPA'),(DE,'Später'),(DE,'Google Pay')] if TARGET=='iphone' else []
-              if os.getenv('QA_SALUTATION')=='yes':
+              neutral=os.getenv('QA_NEUTRAL')=='yes'
+              if neutral:
+                  require(os.getenv('QA_SALUTATION')=='yes' and not reverse)
+              if os.getenv('QA_SALUTATION')=='yes' and not neutral:
                   all_cards=[(DE,CC),(NL,CC),(BE,CC)]
                   paylist=[(DE,BANK)]
               countries={DE:12715,NL:13499,BE:13499,AT:13407,FR:12747,CH:18714}
@@ -1279,12 +1289,14 @@ jobs:
                   report('REVIEW',c,pay,'mini' if where==O else 'main',expected,json.dumps(v,separators=(',',':')))
                   check('arrival before address',all(v[t] for t in ['payment','shipping','amount','review','enabled','cardListed','available','reviewEnabled','fit','methodVisible']) and (v['billing'] or v['empty']) and v['alerts']==0 and not v['salesForm'])
                   # QA examples only. No account data, no legal consent and no form submission.
-                  title=('Herr','Frau','Divers')[index%3]
+                  title='Keine Angabe' if neutral else ('Herr','Frau','Divers')[index%3]
                   stage('guest salutation '+c)
-                  guest_salutation(title,True)
+                  if not neutral:
+                      guest_salutation(title,True)
                   time.sleep(.45)
                   initial=guest_salutation(title)
                   report('SALUTATION_BEFORE',c,pay,title,json.dumps(initial,separators=(',',':')))
+                  if neutral:check('optional neutral default initial',all(initial[k] for k in ('optional','available','neutralOffered','formEntry','selected')))
                   require(all(initial[k] for k in ('control','selected','formEntry')))
                   stage('guest billing country '+c)
                   if not v['billing']:
@@ -1298,6 +1310,7 @@ jobs:
                   v=snapshot()
                   again=guest_salutation(title)
                   report('SALUTATION_AFTER',c,pay,title,json.dumps(again,separators=(',',':')))
+                  if neutral:check('optional neutral default again',all(again[k] for k in ('optional','available','neutralOffered','formEntry','selected')))
                   check('salutation survives country calculation',all(again[k] for k in ('control','selected','formEntry')))
                   report('AFTERLAND',c,pay,json.dumps(v,separators=(',',':')))
                   check('guest selection and total',all(v[t] for t in ['payment','shipping','billing','amount','review','enabled','cardListed','reviewEnabled','fit','methodVisible']) and v['alerts']==0 and not v['salesForm'])
@@ -1307,6 +1320,7 @@ jobs:
                       b=snapshot()
                       stable_title=guest_salutation(title)
                       check('card and salutation stay selected',stable_title['selected'] and stable_title['formEntry'])
+                      if neutral:check('neutral choice still optional',stable_title['optional'] and stable_title['neutralOffered'])
                       check('card stays selected',all(b[t] for t in ['payment','shipping','billing','amount','review','enabled']) and b['alerts']==0)
                       report('STABLE',c,b['payment'],b['amount'],b['alerts'],b['frames'],b['sdk'])
                   if reverse:
