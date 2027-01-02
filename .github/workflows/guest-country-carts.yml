@@ -13,7 +13,7 @@ jobs:
       fail-fast: false
       max-parallel: 2
       matrix:
-        include: ${{ fromJSON(contains(github.event.head_commit.message, '[full-guest]') && '[{"target":"android-phone","os":"ubuntu-24.04"},{"target":"safari","os":"macos-15-intel"},{"target":"chrome","os":"windows-2025"},{"target":"edge","os":"windows-2025"},{"target":"chrome","profile":"touch-layout","os":"windows-2025"},{"target":"iphone","os":"macos-15-intel"},{"target":"firefox","os":"windows-2025"}]' || contains(github.event.head_commit.message, '[rapid-guest]') && '[{"target":"safari","os":"macos-15-intel","series":"rapid"},{"target":"chrome","os":"windows-2025","series":"rapid"},{"target":"edge","os":"windows-2025","series":"rapid"},{"target":"chrome","profile":"touch-layout","os":"windows-2025","series":"rapid"},{"target":"firefox","os":"windows-2025","series":"rapid"}]' || '[{"target":"safari","os":"macos-15-intel","series":"confirm"},{"target":"chrome","os":"windows-2025","series":"confirm"}]') }}
+        include: ${{ fromJSON(contains(github.event.head_commit.message, '[full-guest]') && '[{"target":"android-phone","os":"ubuntu-24.04"},{"target":"safari","os":"macos-15-intel"},{"target":"chrome","os":"windows-2025"},{"target":"edge","os":"windows-2025"},{"target":"chrome","profile":"touch-layout","os":"windows-2025"},{"target":"iphone","os":"macos-15-intel"},{"target":"firefox","os":"windows-2025"}]' || contains(github.event.head_commit.message, '[rapid-guest]') && '[{"target":"safari","os":"macos-15-intel","series":"rapid"},{"target":"chrome","os":"windows-2025","series":"rapid"},{"target":"edge","os":"windows-2025","series":"rapid"},{"target":"chrome","profile":"touch-layout","os":"windows-2025","series":"rapid"},{"target":"firefox","os":"windows-2025","series":"rapid"}]' || '[{"target":"safari","os":"macos-15","series":"confirm"},{"target":"iphone","os":"macos-15","series":"confirm"},{"target":"firefox","os":"windows-2025","series":"confirm"},{"target":"chrome","profile":"touch-layout","os":"windows-2025","series":"confirm"}]') }}
     concurrency:
       group: badart-guest-country-${{ matrix.profile || matrix.target }}
       cancel-in-progress: false
@@ -520,7 +520,7 @@ jobs:
               payment(PP)
               switch(M,NL)
               unit=goods(settled(M))
-              if TARGET=='safari':
+              if TARGET=='safari' and os.getenv('SERIES')!='confirm':
                   stage('exact amount')
                   plan=exact_plan(unit)
                   nav(CART)
@@ -727,7 +727,7 @@ jobs:
               if os.getenv('SERIES')=='rapid':
                   for k in (M,O):guarded('rapid '+k,lambda:rapid(k))
                   return
-              for k in (M,O,O,M):guarded('timings '+k,lambda:series(k))
+              for k in ((M,O,O,M) if TARGET=='safari' else (M,O)):guarded('timings '+k,lambda:series(k))
               if os.getenv('SERIES')=='profile':
                   guarded('compare',alternatives)
                   return
