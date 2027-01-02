@@ -13,7 +13,7 @@ jobs:
       fail-fast: false
       max-parallel: 2
       matrix:
-        include: ${{ fromJSON(contains(github.event.head_commit.message, '[native-profile]') && '[{"target":"chrome","os":"windows-2025","series":"after","profile":"touch-layout"},{"target":"chrome","os":"windows-2025","series":"pairs","profile":"articles-cart"}]' || contains(github.event.head_commit.message, '[shop-after]') && '[{"target":"iphone","os":"macos-15","series":"after"},{"target":"chrome","os":"windows-2025","series":"after","profile":"touch-layout"},{"target":"safari","os":"macos-15-intel","series":"after"},{"target":"firefox","os":"windows-2025","series":"after"}]' || contains(github.event.head_commit.message, '[trust-firefox]') && '[{"target":"firefox","profile":"narrow-firefox","os":"windows-2025","series":"trust"}]' || contains(github.event.head_commit.message, '[trust-mobile]') && '[{"target":"iphone","os":"macos-15","series":"trust"},{"target":"chrome","profile":"touch-layout","os":"windows-2025","series":"trust"},{"target":"firefox","profile":"narrow-firefox","os":"windows-2025","series":"trust"},{"target":"safari","os":"macos-15-intel","series":"trust"}]' || contains(github.event.head_commit.message, '[cart-minus]') && '[{"target":"iphone","os":"macos-15","series":"minus"},{"target":"chrome","profile":"touch-layout","os":"windows-2025","series":"minus"},{"target":"safari","os":"macos-15-intel","series":"minus"}]' || contains(github.event.head_commit.message, '[cart-parse-pairs]') && '[{"target":"safari","os":"macos-15-intel","series":"compare"},{"target":"iphone","os":"macos-15","series":"compare"}]' || contains(github.event.head_commit.message, '[check-ios-input]') && '[{"target":"iphone","profile":"ios-cal","os":"macos-15","series":"calibrate"},{"target":"iphone","profile":"ios-xcuitest","os":"macos-15","series":"calibrate"}]' || contains(github.event.head_commit.message, '[guest-ios-link]') && '[{"target":"iphone","os":"macos-15","series":"ioslink"},{"target":"safari","os":"macos-15-intel","series":"origin"},{"target":"iphone","profile":"ios-large","os":"macos-15","series":"ioslink"}]' || contains(github.event.head_commit.message, '[full-guest]') && '[{"target":"android-phone","os":"ubuntu-24.04"},{"target":"safari","os":"macos-15-intel"},{"target":"chrome","os":"windows-2025"},{"target":"edge","os":"windows-2025"},{"target":"chrome","profile":"touch-layout","os":"windows-2025"},{"target":"iphone","os":"macos-15-intel"},{"target":"firefox","os":"windows-2025"}]' || contains(github.event.head_commit.message, '[rapid-guest]') && '[{"target":"safari","os":"macos-15-intel","series":"rapid"},{"target":"chrome","os":"windows-2025","series":"rapid"},{"target":"edge","os":"windows-2025","series":"rapid"},{"target":"chrome","profile":"touch-layout","os":"windows-2025","series":"rapid"},{"target":"firefox","os":"windows-2025","series":"rapid"}]' || '[{"target":"safari","os":"macos-15-intel","series":"confirm"},{"target":"chrome","os":"windows-2025","series":"confirm"}]') }}
+        include: ${{ fromJSON(contains(github.event.head_commit.message, '[review-guest]') && '[{"target":"iphone","os":"macos-15","series":"review"},{"target":"chrome","os":"windows-2025","series":"review","profile":"touch-layout"},{"target":"safari","os":"macos-15-intel","series":"review"},{"target":"firefox","os":"windows-2025","series":"review"}]' || contains(github.event.head_commit.message, '[native-profile]') && '[{"target":"chrome","os":"windows-2025","series":"after","profile":"touch-layout"},{"target":"chrome","os":"windows-2025","series":"pairs","profile":"articles-cart"}]' || contains(github.event.head_commit.message, '[shop-after]') && '[{"target":"iphone","os":"macos-15","series":"after"},{"target":"chrome","os":"windows-2025","series":"after","profile":"touch-layout"},{"target":"safari","os":"macos-15-intel","series":"after"},{"target":"firefox","os":"windows-2025","series":"after"}]' || contains(github.event.head_commit.message, '[trust-firefox]') && '[{"target":"firefox","profile":"narrow-firefox","os":"windows-2025","series":"trust"}]' || contains(github.event.head_commit.message, '[trust-mobile]') && '[{"target":"iphone","os":"macos-15","series":"trust"},{"target":"chrome","profile":"touch-layout","os":"windows-2025","series":"trust"},{"target":"firefox","profile":"narrow-firefox","os":"windows-2025","series":"trust"},{"target":"safari","os":"macos-15-intel","series":"trust"}]' || contains(github.event.head_commit.message, '[cart-minus]') && '[{"target":"iphone","os":"macos-15","series":"minus"},{"target":"chrome","profile":"touch-layout","os":"windows-2025","series":"minus"},{"target":"safari","os":"macos-15-intel","series":"minus"}]' || contains(github.event.head_commit.message, '[cart-parse-pairs]') && '[{"target":"safari","os":"macos-15-intel","series":"compare"},{"target":"iphone","os":"macos-15","series":"compare"}]' || contains(github.event.head_commit.message, '[check-ios-input]') && '[{"target":"iphone","profile":"ios-cal","os":"macos-15","series":"calibrate"},{"target":"iphone","profile":"ios-xcuitest","os":"macos-15","series":"calibrate"}]' || contains(github.event.head_commit.message, '[guest-ios-link]') && '[{"target":"iphone","os":"macos-15","series":"ioslink"},{"target":"safari","os":"macos-15-intel","series":"origin"},{"target":"iphone","profile":"ios-large","os":"macos-15","series":"ioslink"}]' || contains(github.event.head_commit.message, '[full-guest]') && '[{"target":"android-phone","os":"ubuntu-24.04"},{"target":"safari","os":"macos-15-intel"},{"target":"chrome","os":"windows-2025"},{"target":"edge","os":"windows-2025"},{"target":"chrome","profile":"touch-layout","os":"windows-2025"},{"target":"iphone","os":"macos-15-intel"},{"target":"firefox","os":"windows-2025"}]' || contains(github.event.head_commit.message, '[rapid-guest]') && '[{"target":"safari","os":"macos-15-intel","series":"rapid"},{"target":"chrome","os":"windows-2025","series":"rapid"},{"target":"edge","os":"windows-2025","series":"rapid"},{"target":"chrome","profile":"touch-layout","os":"windows-2025","series":"rapid"},{"target":"firefox","os":"windows-2025","series":"rapid"}]' || '[{"target":"safari","os":"macos-15-intel","series":"confirm"},{"target":"chrome","os":"windows-2025","series":"confirm"}]') }}
     concurrency:
       group: badart-guest-country-${{ matrix.profile || matrix.target }}
       cancel-in-progress: false
@@ -203,7 +203,7 @@ jobs:
               if(!dismiss||!m.contains(dismiss)||!dismiss.isConnected)return false;
               dismiss.click();return true;""")
           def popup():
-              if TARGET=='iphone' or os.getenv('SERIES') in ['trust','after','pairs']:
+              if TARGET=='iphone' or os.getenv('SERIES') in ['trust','after','pairs','review']:
                   # Finish allowed setup dialogs only. Never count this as an actual checkout tap.
                   shown='[...document.querySelectorAll("dialog[open],.modal.show")].some(m=>m.getClientRects().length&&getComputedStyle(m).visibility!=="hidden")'
                   for i in range(3):
@@ -234,13 +234,13 @@ jobs:
               if not js("return !!document.querySelector('.cart-offcanvas.show')"):
                   time.sleep(1.4)
                   popup()
-                  if os.getenv('SERIES') in ['mobile','calibrate','compare','minus','after'] and TARGET=='iphone':
+                  if os.getenv('SERIES') in ['mobile','calibrate','compare','minus','after','review'] and TARGET=='iphone':
                       stage('visible mobile header')
                       wait('document.readyState==="complete" && !!document.querySelector(".header-cart-btn")')
                       js("window.scrollTo(0,0)")
                       time.sleep(1.7)
                       popup()
-                  if os.getenv('PROFILE')=='touch-layout' or (os.getenv('SERIES') in ['mobile','calibrate','compare','minus','after'] and TARGET=='iphone'):
+                  if os.getenv('PROFILE')=='touch-layout' or (os.getenv('SERIES') in ['mobile','calibrate','compare','minus','after','review'] and TARGET=='iphone'):
                       wait('document.readyState!=="loading"&&!!document.querySelector(".header-cart-btn")')
                       stage('header touch')
                       pt=wait(lambda:js("""for(const e of document.querySelectorAll('[data-off-canvas-cart] a.header-cart-btn')){
@@ -255,7 +255,7 @@ jobs:
                           require(header)
                           trusted_tap(header,pt)
                       else:tap_action(pt).perform()
-                      if os.getenv('SERIES') in ['mobile','calibrate','compare','minus','after'] and TARGET=='iphone':
+                      if os.getenv('SERIES') in ['mobile','calibrate','compare','minus','after','review'] and TARGET=='iphone':
                           time.sleep(2.5)
                           # Only setup. Use the visible button when no tap ever reached the header.
                           if at('/checkout/cart') and js("return !sessionStorage.getItem('qaHeader')&&!document.querySelector('.cart-offcanvas')"):
@@ -1156,6 +1156,102 @@ jobs:
               finally:
                   d.execute_cdp_cmd('Page.removeScriptToEvaluateOnNewDocument',{'identifier':init['identifier']})
 
+          def checkout_audit():
+              kind=os.getenv('PROFILE')
+              AT,FR='Österreich','Frankreich'
+              all_cards=[(DE,CC),(NL,CC),(BE,CC),(AT,CC),(FR,CC),(CH,CC)]
+              paylist=[(DE,PP),(DE,BANK),(DE,'Apple Pay'),(DE,'Google Pay'),(DE,'Rechnung'),(DE,'SEPA'),(DE,'Später'),(NL,'iDEAL'),(BE,'Bancontact'),(AT,'eps')]
+              if TARGET=='iphone':paylist=[(DE,'Apple Pay'),(DE,PP),(DE,BANK),(NL,'iDEAL'),(BE,'Bancontact'),(AT,'eps')]
+              countries={DE:12715,NL:13499,BE:13499,AT:13407,FR:12747,CH:18714}
+              def route(c,pay,index):
+                  stage('guest visit '+c+' '+pay)
+                  nav(CART)
+                  popup()
+                  require(at('/checkout/cart') and len(rows())==1 and {r['id'] for r in rows()}==added)
+                  a=settled(M)
+                  if a['pay'] not in (CC,PP) and a['country']!=c:a=payment(PP)
+                  if c!=a['country']:a=switch(M,c)
+                  stage('read method '+pay)
+                  labels=js("return [...document.querySelector('main select[id^=badart-payment-choice-]').options].filter(e=>!e.disabled).map(e=>e.textContent.trim())")
+                  choices=[v for v in labels if v.lower().startswith(pay.lower()) or (pay=='Rechnung' and 'rechnung' in v.lower()) or (pay==BANK and 'banküberweisung' in v.lower())]
+                  if len(choices)!=1:report('MISSING',c,pay,len(labels))
+                  require(len(choices)==1)
+                  if pay==BANK:
+                      a=payment(BANK)
+                  else:
+                      a=payment(choices[0])
+                  require(a['country']==c and a['native']==a['pay'] and (a['pay']==pay or a['pay']==choices[0]))
+                  expected=12386 if pay==BANK else countries[c]
+                  stage('cart item and total')
+                  require(a['total']==expected and a['fit'])
+                  where=O if index%2 else M
+                  if where==O:drawer()
+                  b=settled(where,lambda x:x['pay']==a['pay'] and x['country']==c)
+                  require(b['total']==expected and b['ship']==a['ship'])
+                  stage('align guest link')
+                  link=js("""const r=document.querySelector(arguments[0]),b=r?.querySelector('a.begin-checkout-btn');
+                  if(!b||b.href!==location.origin+'/checkout/confirm'||!b.getClientRects().length||b.matches('[aria-disabled=true],.disabled'))return null;
+                  b.scrollIntoView({block:'center',behavior:'instant'});return b;""",where)
+                  require(link)
+                  time.sleep(.5)
+                  ids=js("""const r=document.querySelector('main'),f=r.querySelector('form[name=precalc]');
+                  const c=f?.querySelector('[name=countryId]'),p=f?.querySelector('[name=paymentMethodId]'),s=f?.querySelector('[name=shippingMethodId]');
+                  return [c?.value,p?.value,s?.value]""")
+                  require(all(ids))
+                  stage('guest navigation')
+                  require(at('/checkout/cart') and link.get_attribute('href')==BASE+'/checkout/confirm')
+                  js("""sessionStorage.removeItem('qaLinkClick');let b=arguments[0];
+                  window.addEventListener('click',e=>{if(!b.contains(e.target)){e.preventDefault();e.stopImmediatePropagation();return}
+                  sessionStorage.setItem('qaLinkClick',e.isTrusted?'trusted':'script')},{capture:true,once:true});""",link)
+                  if TARGET=='iphone':
+                      js("const b=arguments[0];if(b.isConnected&&b.href===location.origin+'/checkout/confirm')b.click();else throw Error('button')",link)
+                  elif kind=='touch-layout':
+                      xy=wait(lambda:js("""const a=arguments[0],r=a.getBoundingClientRect(),x=Math.round(r.left+r.width*.5),y=Math.round(r.top+r.height*.5);return a.contains(document.elementFromPoint(x,y))?[x,y]:null""",link),6)
+                      tap_action(xy).perform()
+                  else:link.click()
+                  wait(lambda:at('/checkout/register'),28)
+                  stage('checkout methods and review '+c+' '+pay)
+                  wait("document.readyState==='complete' && document.querySelector('main input[name=paymentMethodId]:checked') && !!document.querySelector('main #tcinn-ac-checkout-submit-btn')",21)
+                  time.sleep(1.35 if pay==CC else .55)
+                  def snapshot():
+                      return js(r"""const [cid,pid,sid]=arguments[0],main=document.querySelector('main'),q=s=>main.querySelector(s),all=s=>[...main.querySelectorAll(s)];
+                      const on=e=>!!e&&e.getClientRects().length>0&&getComputedStyle(e).visibility!=='hidden',fit=e=>{if(!on(e))return false;let b=e.getBoundingClientRect();return b.width>0&&b.height>0&&b.left>=-2&&b.right<=innerWidth+2};
+                      const p=q('input[name=paymentMethodId]:checked'),s=q('input[name=shippingMethodId]:checked'),c=q('select[name="billingAddress[countryId]"]');
+                      const total=all('dd.checkout-aside-summary-total,.tcinn-ac-mobile-summary-grandtotal').map(e=>e.textContent.match(/([\d.]+),(\d{2})\s*€/)).filter(Boolean).map(m=>Number(m[1].replace(/\./g,'')+m[2]));
+                      const t=q('#tcinn-ac-checkout-submit-btn'),f=t?.form;
+                      const methods=all('input[name=paymentMethodId]'),cc=methods.find(e=>/Kredit- oder Debitkarte/i.test(e.labels?.[0]?.textContent||''));
+                      const hosted=all('iframe').filter(e=>on(e)&&/paypal|card|hosted|braintree/i.test([e.title,e.name,e.src].join(' ')));
+                      const errs=all('.alert-danger,[role=alert].is--error').filter(e=>on(e)&&e.innerText.trim()).length;
+                      const src=performance.getEntriesByType('resource').filter(r=>/\.paypal(?:objects)?\.com\/.*sdk\/js/.test(r.name));
+                      const state={payment:p?.value===pid,shipping:s?.value===sid,billing:!!c&&c.value===cid,amount:total.length>0&&total.every(v=>v===arguments[1]),
+                        review:!!t&&t.type==='submit'&&f?.method==='post'&&f?.action===location.origin+'/account/register'&&/Weiter zur Bestellprüfung/i.test(t.innerText),
+                        fit:fit(t),methodVisible:on(p?.closest('.payment-method')),enabled:!p?.disabled,reviewEnabled:!t?.disabled,alerts:errs,cardListed:!!cc,frames:hosted.length,sdk:src.length,
+                        salesForm:!!q('form[action$="/checkout/order"]'),click:sessionStorage.getItem('qaLinkClick')};
+                      return state;""",ids,expected)
+                  v=snapshot()
+                  if not v['fit'] or not v['methodVisible']:
+                      js("document.querySelector('main input[name=paymentMethodId]:checked')?.closest('.payment-method')?.scrollIntoView({block:'center',behavior:'instant'})")
+                      time.sleep(.55)
+                      v=snapshot()
+                  report('REVIEW',c,pay,'mini' if where==O else 'main',expected,json.dumps(v,separators=(',',':')))
+                  check('guest selection and total',all(v[t] for t in ['payment','shipping','billing','amount','review','enabled','cardListed']) and v['alerts']==0 and not v['salesForm'])
+                  check('guest navigation type',v['click']==('script' if TARGET=='iphone' else 'trusted'))
+                  if pay==CC:
+                      time.sleep(1.35)
+                      b=snapshot()
+                      check('card stays selected',all(b[t] for t in ['payment','shipping','billing','amount','review','enabled']) and b['alerts']==0)
+                      report('STABLE',c,b['payment'],b['amount'],b['alerts'],b['frames'],b['sdk'])
+                  require(at('/checkout/register'))
+                  stage('cart persistence')
+                  nav(CART)
+                  a2=settled(M)
+                  ok=all(a2[k]==a[k] for k in ['country','pay','native','total','ship','items'])
+                  report('PERSIST',c,pay,ok)
+                  check('method after return',ok)
+              for i,(c,pay) in enumerate(all_cards+paylist):
+                  guarded('review '+c+' '+pay,lambda:route(c,pay,i))
+                  if sum(t.startswith("review ") for t in issues)>=4:break
+
           def actual_view(label):
               stage('timing '+label)
               wait("document.readyState==='complete' && performance.getEntriesByType('navigation')[0]?.loadEventEnd>0",30)
@@ -1269,6 +1365,9 @@ jobs:
               a=settled(M)
               report('SCRIPTS sfw header checkout theme',js("""return ['sfw-improved-shipping-selection','devc-header-shipping-country','tcinn-advanced-checkout-plugin','zenit-platform-stratus'].map(x=>[...document.scripts].some(s=>s.src.includes(x)))"""))
               require(a['country']==DE and a['pay']==PP)
+              if os.getenv('SERIES')=='review':
+                  checkout_audit()
+                  return
               if os.getenv('SERIES')=='pairs':
                   paired_pages(anchor)
                   return
