@@ -13,7 +13,7 @@ jobs:
       fail-fast: false
       max-parallel: 2
       matrix:
-        include: ${{ fromJSON(contains(github.event.head_commit.message, '[full-guest]') && '[{"target":"android-phone","os":"ubuntu-24.04"},{"target":"safari","os":"macos-15-intel"},{"target":"chrome","os":"windows-2025"},{"target":"edge","os":"windows-2025"},{"target":"chrome","profile":"touch-layout","os":"windows-2025"},{"target":"iphone","os":"macos-15-intel"},{"target":"firefox","os":"windows-2025"}]' || contains(github.event.head_commit.message, '[rapid-guest]') && '[{"target":"safari","os":"macos-15-intel","series":"rapid"},{"target":"chrome","os":"windows-2025","series":"rapid"},{"target":"edge","os":"windows-2025","series":"rapid"},{"target":"chrome","profile":"touch-layout","os":"windows-2025","series":"rapid"},{"target":"firefox","os":"windows-2025","series":"rapid"}]' || '[{"target":"safari","os":"macos-15","series":"delivery"},{"target":"iphone","os":"macos-15","series":"mobile"}]') }}
+        include: ${{ fromJSON(contains(github.event.head_commit.message, '[full-guest]') && '[{"target":"android-phone","os":"ubuntu-24.04"},{"target":"safari","os":"macos-15-intel"},{"target":"chrome","os":"windows-2025"},{"target":"edge","os":"windows-2025"},{"target":"chrome","profile":"touch-layout","os":"windows-2025"},{"target":"iphone","os":"macos-15-intel"},{"target":"firefox","os":"windows-2025"}]' || contains(github.event.head_commit.message, '[rapid-guest]') && '[{"target":"safari","os":"macos-15-intel","series":"rapid"},{"target":"chrome","os":"windows-2025","series":"rapid"},{"target":"edge","os":"windows-2025","series":"rapid"},{"target":"chrome","profile":"touch-layout","os":"windows-2025","series":"rapid"},{"target":"firefox","os":"windows-2025","series":"rapid"}]' || '[{"target":"safari","os":"macos-15","series":"body"}]') }}
     concurrency:
       group: badart-guest-country-${{ matrix.profile || matrix.target }}
       cancel-in-progress: false
@@ -349,7 +349,7 @@ jobs:
                   if k==O:
                       b=context(M,c,a['pay'])
                       check('same carts',all(a[t]==b[t] for t in ['items','ship','total','pay']))
-                  if os.getenv('SERIES') in ['profile','confirm','delivery','mobile']:slices(k,c,ms,frame)
+                  if os.getenv('SERIES') in ['profile','confirm','delivery','mobile','body']:slices(k,c,ms,frame)
                   report('TIME', 'main' if k==M else 'mini',c,ms,frame,'requests',','.join(map(str,counts)),'shift',dy,'fit',int(a['fit']),'cents',a['ship'],a['total'],'responseMs',net)
               return a
 
@@ -660,13 +660,34 @@ jobs:
                 }
                 const first=performance.now(),u=new URL(r.url);
                 if(!r.ok||u.origin!==location.origin)return {status:r.status,shape:'error'};
-                const html=await r.text(),received=performance.now();
+                let html='',samples=[],n=0;
+                if(r.body?.getReader){
+                  const reader=r.body.getReader(),dec=new TextDecoder();
+                  for(;;){
+                    const part=await reader.read();
+                    if(part.done)break;
+                    const txt=dec.decode(part.value,{stream:true});
+                    html+=txt;
+                    samples.push([html.length,Math.round(performance.now()-clock)]);
+                  }
+                  html+=dec.decode();
+                } else html=await r.text();
+                const received=performance.now();
                 const ret={status:r.status,redir:r.redirected,head:Math.round(first-clock),end:Math.round(received-clock),saved,sTiming:r.headers.has('server-timing')};
                 if(mode==='json'){
                   const j=JSON.parse(html);
                   return {...ret,shape:'json',amount:Math.round(j?.price?.totalPrice*100)||0,lines:Object.keys(j?.lineItems||{}).length};
                 }
                 const doc=new DOMParser().parseFromString(html,'text/html');
+                if(mode==='forward'){
+                  const m=/<main(?:\s|>)/i.exec(html),e=/<\/main\s*>/i.exec(html);
+                  const idx=e?e.index+e[0].length:-1;
+                  const t=x=>samples.find(s=>s[0]>=x)?.[1]??null;
+                  const content=idx>0&&m?html.slice(m.index,idx):'';
+                  const detached=new DOMParser().parseFromString(content,'text/html');
+                  const identical=!!content&&doc.querySelectorAll('main').length===1&&detached.querySelector('main')?.outerHTML===doc.querySelector('main')?.outerHTML;
+                  Object.assign(ret,{match:identical,mainStart:m?.index,mainEnd:idx,full:html.length,blocks:samples.length,gotMain:idx>0?t(idx):null,after:idx>0?t(idx+150):null});
+                }
                 if(mode==='drawer')return {...ret,shape:'drawer',lines:doc.querySelectorAll('.line-item-product').length};
                 const root=doc.querySelector('main'),sel=n=>root?.querySelector('form[name=precalc] select[name="'+n+'"]');
                 const cents=e=>{const m=e?.textContent?.match(/([\d.]+),(\d{2})\s*€/);return m?Number(m[1].replace(/\./g,'')+m[2]):null};
@@ -685,6 +706,14 @@ jobs:
                   return v
               def correct(v,c):
                   return v.get('shape')=='cart' and v.get('method') and v.get('valid') and v.get('total')=={DE:12715,NL:13499,BE:13499,CH:18714}[c] and v.get('charge')=={DE:1750,NL:2350,BE:2350,CH:9500}[c]
+              if os.getenv('SERIES')=='body':
+                  for name in [DE,BE,CH,NL,BE,CH,DE,NL]:
+                      got=probe('forward',name)
+                      require(correct(got,name) and got.get('direct') and not got.get('redir'))
+                      time.sleep(.65)
+                  nav(CART)
+                  require(context(M,NL,CC)['total']==13499)
+                  return
               # Compare public cart data, drawer and full rendering for the same context.
               for i in range(3):
                   for kind in (['page','json','drawer'] if i%2==0 else ['drawer','json','page']):
@@ -785,6 +814,10 @@ jobs:
               a=settled(M)
               report('SCRIPTS sfw header checkout theme',js("""return ['sfw-improved-shipping-selection','devc-header-shipping-country','tcinn-advanced-checkout-plugin','zenit-platform-stratus'].map(x=>[...document.scripts].some(s=>s.src.includes(x)))"""))
               require(a['country']==DE and a['pay']==PP)
+              if os.getenv('SERIES')=='body':
+                  guarded('check',lambda:series(M))
+                  if not issues:guarded('response',alternatives)
+                  return
               if os.getenv('SERIES')=='mobile':
                   # Native iOS driver clicks with independent event evidence for the real checkout link.
                   for k in (O,M):guarded('timings '+k,lambda:series(k))
