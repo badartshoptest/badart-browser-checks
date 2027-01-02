@@ -13,7 +13,7 @@ jobs:
       fail-fast: false
       max-parallel: 2
       matrix:
-        include: ${{ fromJSON(contains(github.event.head_commit.message, '[full-guest]') && '[{"target":"android-phone","os":"ubuntu-24.04"},{"target":"safari","os":"macos-15-intel"},{"target":"chrome","os":"windows-2025"},{"target":"edge","os":"windows-2025"},{"target":"chrome","profile":"touch-layout","os":"windows-2025"},{"target":"iphone","os":"macos-15-intel"},{"target":"firefox","os":"windows-2025"}]' || contains(github.event.head_commit.message, '[rapid-guest]') && '[{"target":"safari","os":"macos-15-intel","series":"rapid"},{"target":"chrome","os":"windows-2025","series":"rapid"},{"target":"edge","os":"windows-2025","series":"rapid"},{"target":"chrome","profile":"touch-layout","os":"windows-2025","series":"rapid"},{"target":"firefox","os":"windows-2025","series":"rapid"}]' || '[{"target":"safari","os":"macos-15","series":"confirm"},{"target":"iphone","os":"macos-15","series":"confirm"},{"target":"firefox","os":"windows-2025","series":"confirm"},{"target":"chrome","profile":"touch-layout","os":"windows-2025","series":"confirm"}]') }}
+        include: ${{ fromJSON(contains(github.event.head_commit.message, '[full-guest]') && '[{"target":"android-phone","os":"ubuntu-24.04"},{"target":"safari","os":"macos-15-intel"},{"target":"chrome","os":"windows-2025"},{"target":"edge","os":"windows-2025"},{"target":"chrome","profile":"touch-layout","os":"windows-2025"},{"target":"iphone","os":"macos-15-intel"},{"target":"firefox","os":"windows-2025"}]' || contains(github.event.head_commit.message, '[rapid-guest]') && '[{"target":"safari","os":"macos-15-intel","series":"rapid"},{"target":"chrome","os":"windows-2025","series":"rapid"},{"target":"edge","os":"windows-2025","series":"rapid"},{"target":"chrome","profile":"touch-layout","os":"windows-2025","series":"rapid"},{"target":"firefox","os":"windows-2025","series":"rapid"}]' || '[{"target":"iphone","os":"macos-15","series":"confirm"}]') }}
     concurrency:
       group: badart-guest-country-${{ matrix.profile || matrix.target }}
       cancel-in-progress: false
@@ -183,7 +183,27 @@ jobs:
               wait('document.readyState!=="loading" && !!document.querySelector("main")',28)
               require(at(urlsplit(url).path))
               require(not js("return /403 forbidden|checking your browser|verify you are human|access denied/i.test(document.title)"))
+          def dismiss_seen():
+              return js("""const m=[...document.querySelectorAll('dialog[open],.modal.show')].find(x=>x.getClientRects().length);
+              if(!m)return null;
+              const bs=[...m.querySelectorAll('button')].filter(e=>e.getClientRects().length&&!e.disabled&&(!e.form||e.type==='button'));
+              const dismiss=bs.find(e=>/^(Nur notwendige( Cookies)?|Nur erforderliche Cookies|Nur technisch notwendige( Cookies)?|Ablehnen|Alle ablehnen)$/i.test(e.innerText.trim()))||bs.find(e=>e.matches('button.btn-close,button[data-bs-dismiss=modal],button[aria-label="Schließen"]')&&/^(×|Schließen|Nein danke|Abbrechen)?$/i.test(e.innerText.trim()))||null;
+              if(!dismiss||!m.contains(dismiss)||!dismiss.isConnected)return false;
+              dismiss.click();return true;""")
           def popup():
+              if TARGET=='iphone':
+                  # Finish allowed setup dialogs only. Never count this as an actual checkout tap.
+                  shown='[...document.querySelectorAll("dialog[open],.modal.show")].some(m=>m.getClientRects().length&&getComputedStyle(m).visibility!=="hidden")'
+                  for i in range(3):
+                      if not js("return "+shown):return
+                      time.sleep(.65)
+                      if not js("return "+shown):return
+                      stage('dismiss optional setup dialog')
+                      if not dismiss_seen():break
+                      report('NOTE setup dialog dismissed',i+1)
+                      time.sleep(.8)
+                  wait('!('+shown+')',8)
+                  return
               b=js("""const m=[...document.querySelectorAll('dialog[open],.modal.show')].find(x=>x.getClientRects().length);
               if(!m)return null;
               const bs=[...m.querySelectorAll('button')].filter(e=>e.getClientRects().length&&!e.disabled&&(!e.form||e.type==='button'));
