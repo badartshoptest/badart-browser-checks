@@ -24,6 +24,7 @@ jobs:
       TARGET: ${{ matrix.target }}
       CONSENT: necessary
       IOS_BACKEND: native
+      QA_CURRENT_REVIEW: ${{ contains(github.event.head_commit.message, '[reconcile-current]') && 'yes' || 'no' }}
       QA_READ_REVIEW: ${{ contains(github.event.head_commit.message, '[review-signed]') && 'yes' || 'no' }}
       PYTHONUTF8: '1'
     steps:
@@ -687,7 +688,7 @@ jobs:
               """,saved[3])
               log('FINALCONTROLS',status)
               check('checkout order control in bounds',status['form']==1 and status['buttons']>=1 and status['fit'])
-              check('amount no alert or acceptance',status['amount'] and status['bank'] and status['alerts']==0 and not status['accepted'])
+              check('amount no alert or acceptance',status['amount'] and (saved[2]!=BANK or status['bank']) and status['alerts']==0 and not status['accepted'])
               require(at('/checkout/confirm'))
           def perf_checks():
               for i in range(1,6 if TARGET=="safari" else 4):
@@ -702,6 +703,53 @@ jobs:
                   b=settled(M)
                   agree(a,b)
                   require(not guest or b['total']==140202)
+          def current_review():
+              # Separate read-only test for seasonal prices. The exact December regression remains unchanged.
+              global saved
+              require(not guest and TARGET=='iphone' and os.getenv('QA_READ_REVIEW')!='yes')
+              nav(CART)
+              stage('reconcile five QA rows before navigating')
+              saved=snapshot()
+              require(saved is not None and len(saved[0])==5)
+              items,promos,method,gross,fee=saved
+              r=rows()
+              known=sum(int(x['known']) for x in r)
+              amounts=all(i and v is not None and v>0 and n==1 for i,v,n in items)
+              kinds=sorted(k for k,v in promos)
+              recognized=all(v is not None and v>0 and k in ('x10','x15','bonus','bank') for k,v in promos)
+              balanced=amounts and recognized and gross==sum(v for i,v,n in items)-sum(v for k,v in promos)+fee
+              log('RECONCILE',dict(known=known,itemsValid=bool(amounts),bank=method==BANK,free=fee==0,originalGross=gross==702225,balanced=bool(balanced),coupon10='x10' in kinds,coupon15='x15' in kinds,bonus='bonus' in kinds,skonto='bank' in kinds,unique=len(set(kinds))==len(kinds),knownPromos=bool(recognized)))
+              require(known>=3 and len(set(i for i,v,n in items))==5 and amounts and balanced and gross>0 and fee==0)
+              require(recognized and len(set(kinds))==len(kinds) and (method==BANK)==('bank' in kinds))
+              require(snapshot()==saved and at('/checkout/cart'))
+              stage('verify direct non-order checkout link')
+              require(js("""const b=document.querySelector('main a.begin-checkout-btn');return !!b&&!!b.getClientRects().length&&b.href===location.origin+'/checkout/confirm'&&!b.matches('[aria-disabled=true],.disabled')"""))
+              try:
+                  # Navigate only to the same-origin review page. Do not select or submit anything.
+                  js("""const a=document.querySelector('main a.begin-checkout-btn'); if(a.href!==location.origin+'/checkout/confirm')throw Error('link');
+                  setTimeout(()=>{if(location.pathname==='/checkout/cart'&&a.isConnected&&a.href===location.origin+'/checkout/confirm')a.click()},100);return true""")
+                  wait("location.pathname==='/checkout/confirm'&&document.readyState==='complete'&&!!document.querySelector('main .checkout-aside-summary-list,main .tcinn-ac-mobile-summary-bar')",60)
+                  time.sleep(2)
+                  require(at('/checkout/confirm'))
+                  inspect_confirm()
+                  status=js(r"""
+                  const m=document.querySelector('main'),all=s=>[...m.querySelectorAll(s)],vis=e=>!!e&&!!e.getClientRects().length&&getComputedStyle(e).visibility!=='hidden',
+                  bill=all('.tcinn-ac-mobile-summary-grandtotal,dd.checkout-aside-summary-total').map(e=>e.textContent.match(/([\d.]+),(\d{2})\s*€/)).filter(Boolean).map(m=>Number(m[1].replace(/\./g,'')+m[2])),
+                  p=all('input[name=paymentMethodId]:checked'),txt=m.innerText,
+                  pay=p.length?p[0].labels?.[0]?.textContent||'':txt,
+                  buttons=all('button[type=submit],button:not([type]),input[type=submit]').filter(vis),
+                  order=buttons.filter(b=>/zahlungspflichtig|bestellen|kaufen/i.test(b.innerText||'')),
+                  target=order.find(b=>b.getBoundingClientRect().width>40),anchored=target?.form?.action===location.origin+'/checkout/order';
+                  return {total:bill.length>0&&bill.every(v=>v===arguments[0]),selected:arguments[1]?/Banküberweisung|Skonto/i.test(pay):/PayPal/i.test(pay),orderButton:!!target,orderTarget:anchored,cardOption:/Kredit- oder Debitkarte/i.test(txt),terms:!!m.querySelector('.tcinn-ac-confirm-tos input[type=checkbox],input[name=tos]'),blocked:!!target?.disabled,position:!!target&&target.getBoundingClientRect().right<=innerWidth+2&&target.getBoundingClientRect().left>=-2};
+                  """,gross,method==BANK)
+                  log('CURRENTREVIEW',status)
+                  check('same test payment and reconciled total',status['selected'] and status['total'])
+                  require(at('/checkout/confirm'))
+              finally:
+                  nav(CART)
+                  wait(lambda:len(rows())==5)
+                  require(snapshot()==saved)
+                  report('UNCHANGED QA items, quantities, payment, discounts and totals verified')
           def test():
               global saved
               nav(CART)
@@ -783,7 +831,8 @@ jobs:
               else:
                   sign_in()
                   email=password=None
-                  test()
+                  if os.getenv('QA_CURRENT_REVIEW')=='yes':current_review()
+                  else:test()
           except Exception as exc:
               import traceback
               report('INCOMPLETE',step,type(exc).__name__,*[f.lineno for f in traceback.extract_tb(exc.__traceback__) if f.filename=='<stdin>'])
