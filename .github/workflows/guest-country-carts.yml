@@ -13,7 +13,7 @@ jobs:
       fail-fast: false
       max-parallel: 2
       matrix:
-        include: ${{ fromJSON(contains(github.event.head_commit.message, '[full-guest]') && '[{"target":"android-phone","os":"ubuntu-24.04"},{"target":"safari","os":"macos-15-intel"},{"target":"chrome","os":"windows-2025"},{"target":"edge","os":"windows-2025"},{"target":"chrome","profile":"touch-layout","os":"windows-2025"},{"target":"iphone","os":"macos-15-intel"},{"target":"firefox","os":"windows-2025"}]' || contains(github.event.head_commit.message, '[rapid-guest]') && '[{"target":"safari","os":"macos-15-intel","series":"rapid"},{"target":"chrome","os":"windows-2025","series":"rapid"},{"target":"edge","os":"windows-2025","series":"rapid"},{"target":"chrome","profile":"touch-layout","os":"windows-2025","series":"rapid"},{"target":"firefox","os":"windows-2025","series":"rapid"}]' || '[{"target":"safari","os":"macos-15-intel","series":"profile"}]') }}
+        include: ${{ fromJSON(contains(github.event.head_commit.message, '[full-guest]') && '[{"target":"android-phone","os":"ubuntu-24.04"},{"target":"safari","os":"macos-15-intel"},{"target":"chrome","os":"windows-2025"},{"target":"edge","os":"windows-2025"},{"target":"chrome","profile":"touch-layout","os":"windows-2025"},{"target":"iphone","os":"macos-15-intel"},{"target":"firefox","os":"windows-2025"}]' || contains(github.event.head_commit.message, '[rapid-guest]') && '[{"target":"safari","os":"macos-15-intel","series":"rapid"},{"target":"chrome","os":"windows-2025","series":"rapid"},{"target":"edge","os":"windows-2025","series":"rapid"},{"target":"chrome","profile":"touch-layout","os":"windows-2025","series":"rapid"},{"target":"firefox","os":"windows-2025","series":"rapid"}]' || '[{"target":"safari","os":"macos-15-intel","series":"confirm"},{"target":"chrome","os":"windows-2025","series":"confirm"}]') }}
     concurrency:
       group: badart-guest-country-${{ matrix.profile || matrix.target }}
       cancel-in-progress: false
@@ -579,6 +579,7 @@ jobs:
               window.guestCartMethods[arguments[0]]=[country.value,ship.value,pay.value];
               return {redirect:at(e.redirectEnd),start:at(e.requestStart),first:at(e.responseStart),end:at(e.responseEnd),bytes:e.encodedBodySize||0,html:e.decodedBodySize||0,server:(e.serverTiming||[]).length}""",c)
               require(timings)
+              if os.getenv('SERIES')=='confirm':check('direct cart',timings['redirect'] in (None,0))
               report('CLOCK','main' if k==M else 'mini',c,set_ms,frame,json.dumps(timings,separators=(',',':')))
           def alternatives():
               # Normal guest form only. All method IDs come from previously validated storefront responses.
@@ -726,7 +727,7 @@ jobs:
               if os.getenv('SERIES')=='rapid':
                   for k in (M,O):guarded('rapid '+k,lambda:rapid(k))
                   return
-              for k in (M,O):guarded('timings '+k,lambda:series(k))
+              for k in (M,O,O,M):guarded('timings '+k,lambda:series(k))
               if os.getenv('SERIES')=='profile':
                   guarded('compare',alternatives)
                   return
