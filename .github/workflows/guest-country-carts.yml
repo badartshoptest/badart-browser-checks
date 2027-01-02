@@ -1223,7 +1223,7 @@ jobs:
                       const hosted=all('iframe').filter(e=>on(e)&&/paypal|card|hosted|braintree/i.test([e.title,e.name,e.src].join(' ')));
                       const errs=all('.alert-danger,[role=alert].is--error').filter(e=>on(e)&&e.innerText.trim()).length;
                       const src=performance.getEntriesByType('resource').filter(r=>/\.paypal(?:objects)?\.com\/.*sdk\/js/.test(r.name));
-                      const state={payment:p?.value===pid,shipping:s?.value===sid,billing:!!c&&c.value===cid,amount:total.length>0&&total.every(v=>v===arguments[1]),
+                      const state={payment:p?.value===pid,shipping:s?.value===sid,billing:!!c&&c.value===cid,empty:!!c&&!c.value&&c.required,available:!!c&&[...c.options].some(o=>!o.disabled&&o.value===cid),amount:total.length>0&&total.every(v=>v===arguments[1]),
                         review:!!t&&t.type==='submit'&&f?.method==='post'&&f?.action===location.origin+'/account/register'&&/Weiter zur Bestellprüfung/i.test(t.innerText),
                         fit:fit(t),methodVisible:on(p?.closest('.payment-method')),enabled:!p?.disabled,reviewEnabled:!t?.disabled,alerts:errs,cardListed:!!cc,frames:hosted.length,sdk:src.length,
                         salesForm:!!q('form[action$="/checkout/order"]'),click:sessionStorage.getItem('qaLinkClick')};
@@ -1234,7 +1234,18 @@ jobs:
                       time.sleep(.55)
                       v=snapshot()
                   report('REVIEW',c,pay,'mini' if where==O else 'main',expected,json.dumps(v,separators=(',',':')))
-                  check('guest selection and total',all(v[t] for t in ['payment','shipping','billing','amount','review','enabled','cardListed']) and v['alerts']==0 and not v['salesForm'])
+                  check('arrival before address',all(v[t] for t in ['payment','shipping','amount','review','enabled','cardListed','available','reviewEnabled','fit','methodVisible']) and (v['billing'] or v['empty']) and v['alerts']==0 and not v['salesForm'])
+                  stage('guest billing country '+c)
+                  if not v['billing']:
+                      require(v['empty'] and v['available'] and at('/checkout/register'))
+                      js("""const a=document.querySelector('main select[name="billingAddress[countryId]"]');
+                      const o=[...a.options].find(e=>!e.disabled&&e.value===arguments[0]);if(!o||a.value||a.disabled||!a.required||o.textContent.trim()!==arguments[1])throw Error('country');
+                      a.scrollIntoView({block:'center',behavior:'instant'});a.value=o.value;a.dispatchEvent(new Event('input',{bubbles:true}));a.dispatchEvent(new Event('change',{bubbles:true}));""",ids[0],c)
+                      time.sleep(2.6)
+                      require(at('/checkout/register'))
+                      v=snapshot()
+                  report('AFTERLAND',c,pay,json.dumps(v,separators=(',',':')))
+                  check('guest selection and total',all(v[t] for t in ['payment','shipping','billing','amount','review','enabled','cardListed','reviewEnabled','fit','methodVisible']) and v['alerts']==0 and not v['salesForm'])
                   check('guest navigation type',v['click']==('script' if TARGET=='iphone' else 'trusted'))
                   if pay==CC:
                       time.sleep(1.35)
