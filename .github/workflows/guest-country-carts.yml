@@ -13,7 +13,7 @@ jobs:
       fail-fast: false
       max-parallel: 2
       matrix:
-        include: ${{ fromJSON(contains(github.event.head_commit.message, '[shop-after]') && '[{"target":"iphone","os":"macos-15","series":"after"},{"target":"chrome","os":"windows-2025","series":"after","profile":"touch-layout"},{"target":"safari","os":"macos-15-intel","series":"after"},{"target":"firefox","os":"windows-2025","series":"after"}]' || contains(github.event.head_commit.message, '[trust-firefox]') && '[{"target":"firefox","profile":"narrow-firefox","os":"windows-2025","series":"trust"}]' || contains(github.event.head_commit.message, '[trust-mobile]') && '[{"target":"iphone","os":"macos-15","series":"trust"},{"target":"chrome","profile":"touch-layout","os":"windows-2025","series":"trust"},{"target":"firefox","profile":"narrow-firefox","os":"windows-2025","series":"trust"},{"target":"safari","os":"macos-15-intel","series":"trust"}]' || contains(github.event.head_commit.message, '[cart-minus]') && '[{"target":"iphone","os":"macos-15","series":"minus"},{"target":"chrome","profile":"touch-layout","os":"windows-2025","series":"minus"},{"target":"safari","os":"macos-15-intel","series":"minus"}]' || contains(github.event.head_commit.message, '[cart-parse-pairs]') && '[{"target":"safari","os":"macos-15-intel","series":"compare"},{"target":"iphone","os":"macos-15","series":"compare"}]' || contains(github.event.head_commit.message, '[check-ios-input]') && '[{"target":"iphone","profile":"ios-cal","os":"macos-15","series":"calibrate"},{"target":"iphone","profile":"ios-xcuitest","os":"macos-15","series":"calibrate"}]' || contains(github.event.head_commit.message, '[guest-ios-link]') && '[{"target":"iphone","os":"macos-15","series":"ioslink"},{"target":"safari","os":"macos-15-intel","series":"origin"},{"target":"iphone","profile":"ios-large","os":"macos-15","series":"ioslink"}]' || contains(github.event.head_commit.message, '[full-guest]') && '[{"target":"android-phone","os":"ubuntu-24.04"},{"target":"safari","os":"macos-15-intel"},{"target":"chrome","os":"windows-2025"},{"target":"edge","os":"windows-2025"},{"target":"chrome","profile":"touch-layout","os":"windows-2025"},{"target":"iphone","os":"macos-15-intel"},{"target":"firefox","os":"windows-2025"}]' || contains(github.event.head_commit.message, '[rapid-guest]') && '[{"target":"safari","os":"macos-15-intel","series":"rapid"},{"target":"chrome","os":"windows-2025","series":"rapid"},{"target":"edge","os":"windows-2025","series":"rapid"},{"target":"chrome","profile":"touch-layout","os":"windows-2025","series":"rapid"},{"target":"firefox","os":"windows-2025","series":"rapid"}]' || '[{"target":"safari","os":"macos-15-intel","series":"confirm"},{"target":"chrome","os":"windows-2025","series":"confirm"}]') }}
+        include: ${{ fromJSON(contains(github.event.head_commit.message, '[native-profile]') && '[{"target":"chrome","os":"windows-2025","series":"after","profile":"touch-layout"},{"target":"chrome","os":"windows-2025","series":"pairs","profile":"articles-cart"}]' || contains(github.event.head_commit.message, '[shop-after]') && '[{"target":"iphone","os":"macos-15","series":"after"},{"target":"chrome","os":"windows-2025","series":"after","profile":"touch-layout"},{"target":"safari","os":"macos-15-intel","series":"after"},{"target":"firefox","os":"windows-2025","series":"after"}]' || contains(github.event.head_commit.message, '[trust-firefox]') && '[{"target":"firefox","profile":"narrow-firefox","os":"windows-2025","series":"trust"}]' || contains(github.event.head_commit.message, '[trust-mobile]') && '[{"target":"iphone","os":"macos-15","series":"trust"},{"target":"chrome","profile":"touch-layout","os":"windows-2025","series":"trust"},{"target":"firefox","profile":"narrow-firefox","os":"windows-2025","series":"trust"},{"target":"safari","os":"macos-15-intel","series":"trust"}]' || contains(github.event.head_commit.message, '[cart-minus]') && '[{"target":"iphone","os":"macos-15","series":"minus"},{"target":"chrome","profile":"touch-layout","os":"windows-2025","series":"minus"},{"target":"safari","os":"macos-15-intel","series":"minus"}]' || contains(github.event.head_commit.message, '[cart-parse-pairs]') && '[{"target":"safari","os":"macos-15-intel","series":"compare"},{"target":"iphone","os":"macos-15","series":"compare"}]' || contains(github.event.head_commit.message, '[check-ios-input]') && '[{"target":"iphone","profile":"ios-cal","os":"macos-15","series":"calibrate"},{"target":"iphone","profile":"ios-xcuitest","os":"macos-15","series":"calibrate"}]' || contains(github.event.head_commit.message, '[guest-ios-link]') && '[{"target":"iphone","os":"macos-15","series":"ioslink"},{"target":"safari","os":"macos-15-intel","series":"origin"},{"target":"iphone","profile":"ios-large","os":"macos-15","series":"ioslink"}]' || contains(github.event.head_commit.message, '[full-guest]') && '[{"target":"android-phone","os":"ubuntu-24.04"},{"target":"safari","os":"macos-15-intel"},{"target":"chrome","os":"windows-2025"},{"target":"edge","os":"windows-2025"},{"target":"chrome","profile":"touch-layout","os":"windows-2025"},{"target":"iphone","os":"macos-15-intel"},{"target":"firefox","os":"windows-2025"}]' || contains(github.event.head_commit.message, '[rapid-guest]') && '[{"target":"safari","os":"macos-15-intel","series":"rapid"},{"target":"chrome","os":"windows-2025","series":"rapid"},{"target":"edge","os":"windows-2025","series":"rapid"},{"target":"chrome","profile":"touch-layout","os":"windows-2025","series":"rapid"},{"target":"firefox","os":"windows-2025","series":"rapid"}]' || '[{"target":"safari","os":"macos-15-intel","series":"confirm"},{"target":"chrome","os":"windows-2025","series":"confirm"}]') }}
     concurrency:
       group: badart-guest-country-${{ matrix.profile || matrix.target }}
       cancel-in-progress: false
@@ -203,7 +203,7 @@ jobs:
               if(!dismiss||!m.contains(dismiss)||!dismiss.isConnected)return false;
               dismiss.click();return true;""")
           def popup():
-              if TARGET=='iphone' or os.getenv('SERIES') in ['trust','after']:
+              if TARGET=='iphone' or os.getenv('SERIES') in ['trust','after','pairs']:
                   # Finish allowed setup dialogs only. Never count this as an actual checkout tap.
                   shown='[...document.querySelectorAll("dialog[open],.modal.show")].some(m=>m.getClientRects().length&&getComputedStyle(m).visibility!=="hidden")'
                   for i in range(3):
@@ -1070,6 +1070,92 @@ jobs:
                   if os.getenv('SERIES')=='origin' and i%2==0:static_sample()
                   switch(k,c,True)
                   if os.getenv('SERIES')=='origin':time.sleep(.45)
+          def paired_pages(anchor):
+              # Same anonymous HTML for control and native, no server or customer state changes.
+              import base64,gzip
+              require(TARGET=='chrome' and added=={anchor})
+              secondary='/gessi-goccia-wand-bademantelhaken-chrom-38121031'
+              allowed.add(secondary)
+              docs={'FROST':TAP,'Gessi':BASE+secondary,'cart':CART}
+              dev,pipe=d.start_devtools()
+              replay={}
+              def response(ev):
+                  try:
+                      if ev.request.url!=replay.get('url') or ev.request.method!='GET':
+                          pipe.execute(dev.fetch.continue_request(ev.request_id))
+                          return
+                      pipe.execute(dev.fetch.fulfill_request(ev.request_id,200,response_headers=replay['headers'],body=replay['encoded']))
+                      replay['hits']+=1
+                  except Exception as exc:
+                      report('ERROR fixture',type(exc).__name__)
+                      try:pipe.execute(dev.fetch.continue_request(ev.request_id))
+                      except Exception:pass
+              pipe.add_callback(dev.fetch.RequestPaused,response)
+              init=d.execute_cdp_cmd('Page.addScriptToEvaluateOnNewDocument',{'source':"""
+              if(location.hostname==='www.badart-shop.de'&&self===top){
+                performance.setResourceTimingBufferSize(900);
+                window.qaLcp=0;window.qaCls=0;
+                new PerformanceObserver(e=>{for(const t of e.getEntries())window.qaLcp=Math.round(t.startTime)}).observe({type:'largest-contentful-paint',buffered:true});
+                new PerformanceObserver(e=>{for(const t of e.getEntries())if(!t.hadRecentInput)window.qaCls+=t.value}).observe({type:'layout-shift',buffered:true});
+              }"""})
+              def each(label,url):
+                  stage('read public snapshot '+label)
+                  nav(url)
+                  wait("document.readyState==='complete'")
+                  popup()
+                  if url==CART:require({x['id'] for x in rows()}=={anchor})
+                  else:actual_view(label)
+                  payload=d.execute_async_script("""const done=arguments[arguments.length-1];
+                    fetch(location.href,{mode:'same-origin',credentials:'same-origin',redirect:'error',cache:'no-store'}).then(async r=>{
+                      if(!r.ok||!r.headers.get('content-type')?.includes('text/html')){done(null);return}
+                      const names=['content-type','content-security-policy','referrer-policy','permissions-policy','x-frame-options','x-content-type-options'];
+                      done([await r.text(),names.filter(k=>r.headers.has(k)).map(k=>[k,r.headers.get(k)])]);
+                    }).catch(()=>done(null));""")
+                  require(payload)
+                  html,headers=payload
+                  require('badart-trusted-shops' in html and 'badart.trustedShops.footerClosed.v1' not in html)
+                  pattern=r"""<div\b[^>]*\bid=["']collapseFooterCustom["'][^>]*>"""
+                  match=re.findall(pattern,html)
+                  require(len(match)==1)
+                  title=r"""<div\b[^>]*\bid=["']collapseFooterCustomTitle["'][^>]*>"""
+                  old=re.sub(pattern,lambda m:re.sub(r'\bshow\b','',m[0]),html)
+                  old=re.sub(title,lambda m:m[0].replace('aria-expanded="true"','aria-expanded="false"'),old)
+                  css=r'body\.is-ctl-checkout\.is-act-cartpage\s+main\s+\.line-item-product\s+\.line-item-quantity-group\s+button\.js-btn-minus\.tcinn-ac-qty-at-min:disabled[^{}<]*\{[^{}<]*\}'
+                  old,ncss=re.subn(css,'',old)
+                  report('PROBE',label,'show',bool(re.search(r'\bshow\b',match[0])),'removedRules',ncss,'rawDelta',len(html)-len(old),'gzipDelta',len(gzip.compress(html.encode()))-len(gzip.compress(old.encode())))
+                  require(ncss in [0,2] and old!=html and bool(re.search(r'\bshow\b',match[0])))
+                  enc={k:base64.b64encode(t.encode()).decode('ascii') for k,t in [('before',old),('native',html)]}
+                  heads=[dev.fetch.HeaderEntry(k,v) for k,v in headers]+[dev.fetch.HeaderEntry('cache-control','no-store')]
+                  replay.update(url=url,headers=heads,hits=0)
+                  pipe.execute(dev.fetch.enable(patterns=[dev.fetch.RequestPattern(url_pattern=url,resource_type=dev.network.ResourceType.DOCUMENT)]))
+                  try:
+                      for pair in range(7):
+                          sequence=['before','native'] if pair%2 else ['native','before']
+                          for version in sequence:
+                              stage('replay '+label+' '+version)
+                              replay['encoded']=enc[version]
+                              prior=replay['hits']
+                              nav(url)
+                              wait("document.readyState==='complete' && performance.getEntriesByType('navigation')[0]?.loadEventEnd>0",30)
+                              require(replay['hits']==prior+1)
+                              if url==CART:settled(M)
+                              wait("!!document.querySelector('main .btn-buy, main .begin-checkout-btn')",12)
+                              time.sleep(1.05)
+                              data=js(r"""const h=document.getElementById('collapseFooterCustomTitle'),p=document.getElementById('collapseFooterCustom');
+                              const badge=document.getElementById('trustbadgeCustomMobileContainer'),n=performance.getEntriesByType('navigation')[0],r=performance.getEntriesByType('resource');
+                              const x=v=>v?Math.round(v-n.responseEnd):null,trust=r.filter(e=>/trustedshops|trustbadge|etrusted/i.test(e.name)).length;
+                              const b=[...document.querySelectorAll('main .btn-buy, main .begin-checkout-btn')].some(e=>e.getClientRects().length&&!e.disabled);
+                              return [x(performance.getEntriesByName('first-contentful-paint')[0]?.startTime),x(window.qaLcp),x(n.domContentLoadedEventEnd),x(n.loadEventEnd),trust,r.length,Math.round(1000*window.qaCls),h?.getAttribute('aria-expanded'),p?.getBoundingClientRect().height>0,!!badge?.innerText.match(/[0-5][,.][0-9]{2}/),b,innerWidth]""")
+                              report('PAIR',label,pair,version,*data)
+                              require(data[7]==str(version=='native').lower() and data[8]==(version=='native') and data[10] and data[11]==390)
+                  finally:
+                      pipe.execute(dev.fetch.disable())
+                      replay.clear()
+              try:
+                  for label,url in docs.items():guarded('comparison '+label,lambda:each(label,url))
+              finally:
+                  d.execute_cdp_cmd('Page.removeScriptToEvaluateOnNewDocument',{'identifier':init['identifier']})
+
           def actual_view(label):
               stage('timing '+label)
               wait("document.readyState==='complete' && performance.getEntriesByType('navigation')[0]?.loadEventEnd>0",30)
@@ -1088,19 +1174,12 @@ jobs:
               for label,url in [('FROST',TAP),('FROST-repeat',TAP)]:
                   nav(url)
                   actual_view(label)
-              nav(BASE+category[0])
-              wait("document.readyState==='complete' && !!document.querySelector('.product-box .product-name')")
-              link=js(r"""for(const el of document.querySelectorAll('.product-box a.product-name')){
-              const u=new URL(el.href);if(u.origin!==location.origin||u.href===arguments[0]||u.search||u.hash)continue;
-              if(/^\/(?:frost|cosmic|antoniolupi|gessi|dovb|avenarius)-[a-zA-Z0-9._~%+-]+$/.test(u.pathname)&&el.closest('.product-box')?.querySelector('button.btn-buy'))return u.pathname;
-              }return null""",TAP)
-              if link:
-                  require(re.fullmatch(r'/(?:frost|cosmic|antoniolupi|gessi|dovb|avenarius)-[a-zA-Z0-9._~%+-]+',link))
-                  allowed.add(link)
-                  nav(BASE+link)
-                  report('ARTICLE',link[:110])
-                  actual_view('second')
-              else:report('NOTE no second direct article in category')
+              second='/gessi-goccia-wand-bademantelhaken-chrom-38121031'
+              allowed.add(second)
+              nav(BASE+second)
+              actual_view('Gessi')
+              nav(BASE+second)
+              actual_view('Gessi-repeat')
 
           def observe_drawer():
               js("""window.qaDrawer=null;
@@ -1152,7 +1231,7 @@ jobs:
               require(which in {'iphone':['safari'],'safari':['safari'],'android-phone':['chrome'],'chrome':['chrome'],'edge':['msedge','microsoftedge'],'firefox':['firefox']}[TARGET])
               if TARGET in ('iphone','android-phone'):
                   require(str(caps.get('platformName','')).lower()==('ios' if TARGET=='iphone' else 'android'))
-              elif os.getenv("PROFILE")=="touch-layout":
+              elif os.getenv("PROFILE") in ('touch-layout','articles-cart'):
                   d.set_window_size(1050,980)
                   d.execute_cdp_cmd("Emulation.setDeviceMetricsOverride",dict(width=390,height=844,deviceScaleFactor=2,mobile=True))
                   d.execute_cdp_cmd("Emulation.setTouchEmulationEnabled",dict(enabled=True,maxTouchPoints=5))
@@ -1190,6 +1269,9 @@ jobs:
               a=settled(M)
               report('SCRIPTS sfw header checkout theme',js("""return ['sfw-improved-shipping-selection','devc-header-shipping-country','tcinn-advanced-checkout-plugin','zenit-platform-stratus'].map(x=>[...document.scripts].some(s=>s.src.includes(x)))"""))
               require(a['country']==DE and a['pay']==PP)
+              if os.getenv('SERIES')=='pairs':
+                  paired_pages(anchor)
+                  return
               if os.getenv('SERIES')=='after':
                   live_shop(anchor)
                   return
