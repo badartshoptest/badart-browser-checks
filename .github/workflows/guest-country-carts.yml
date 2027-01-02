@@ -13,7 +13,7 @@ jobs:
       fail-fast: false
       max-parallel: 2
       matrix:
-        include: ${{ fromJSON(contains(github.event.head_commit.message, '[full-guest]') && '[{"target":"android-phone","os":"ubuntu-24.04"},{"target":"safari","os":"macos-15-intel"},{"target":"chrome","os":"windows-2025"},{"target":"edge","os":"windows-2025"},{"target":"chrome","profile":"touch-layout","os":"windows-2025"},{"target":"iphone","os":"macos-15-intel"},{"target":"firefox","os":"windows-2025"}]' || contains(github.event.head_commit.message, '[rapid-guest]') && '[{"target":"safari","os":"macos-15-intel","series":"rapid"},{"target":"chrome","os":"windows-2025","series":"rapid"},{"target":"edge","os":"windows-2025","series":"rapid"},{"target":"chrome","profile":"touch-layout","os":"windows-2025","series":"rapid"},{"target":"firefox","os":"windows-2025","series":"rapid"}]' || '[{"target":"safari","os":"macos-15-intel","series":"confirm"},{"target":"chrome","os":"windows-2025","series":"confirm"}]') }}
+        include: ${{ fromJSON(contains(github.event.head_commit.message, '[guest-ios-link]') && '[{"target":"iphone","os":"macos-15","series":"ioslink"},{"target":"safari","os":"macos-15-intel","series":"origin"},{"target":"iphone","profile":"ios-large","os":"macos-15","series":"ioslink"}]' || contains(github.event.head_commit.message, '[full-guest]') && '[{"target":"android-phone","os":"ubuntu-24.04"},{"target":"safari","os":"macos-15-intel"},{"target":"chrome","os":"windows-2025"},{"target":"edge","os":"windows-2025"},{"target":"chrome","profile":"touch-layout","os":"windows-2025"},{"target":"iphone","os":"macos-15-intel"},{"target":"firefox","os":"windows-2025"}]' || contains(github.event.head_commit.message, '[rapid-guest]') && '[{"target":"safari","os":"macos-15-intel","series":"rapid"},{"target":"chrome","os":"windows-2025","series":"rapid"},{"target":"edge","os":"windows-2025","series":"rapid"},{"target":"chrome","profile":"touch-layout","os":"windows-2025","series":"rapid"},{"target":"firefox","os":"windows-2025","series":"rapid"}]' || '[{"target":"safari","os":"macos-15-intel","series":"confirm"},{"target":"chrome","os":"windows-2025","series":"confirm"}]') }}
     concurrency:
       group: badart-guest-country-${{ matrix.profile || matrix.target }}
       cancel-in-progress: false
@@ -68,7 +68,19 @@ jobs:
       - name: Boot mobile test device
         if: matrix.target == 'iphone' || matrix.target == 'android-phone'
         run: |
-          python mobile_setup.py
+          if [[ "$PROFILE" == "ios-large" ]]; then
+            python - <<'PY'
+          import mobile_setup as mobile
+          default = mobile.choose_ios
+          def large(data, target, max_major=None):
+              usable={r:[d for d in devices if d['name'] in ('iPhone 16 Pro','iPhone 16','iPhone 15 Pro','iPhone 15','iPhone 17','iPhone 17 Pro')] for r,devices in data['devices'].items()}
+              return default({'devices':usable},target,max_major)
+          mobile.choose_ios=large
+          mobile.main()
+          PY
+          else
+            python mobile_setup.py
+          fi
           if [[ "$TARGET" == "iphone" ]]; then
             SIM=$(python -c "import json;print(json.load(open('mobile-capabilities.json'))['appium:udid'])")
             open -a Simulator --args -CurrentDeviceUDID "$SIM" >/dev/null 2>&1 &
@@ -349,7 +361,7 @@ jobs:
                   if k==O:
                       b=context(M,c,a['pay'])
                       check('same carts',all(a[t]==b[t] for t in ['items','ship','total','pay']))
-                  if os.getenv('SERIES') in ['profile','confirm','delivery','mobile','body']:slices(k,c,ms,frame)
+                  if os.getenv('SERIES') in ['profile','confirm','delivery','mobile','body','ioslink','origin']:slices(k,c,ms,frame)
                   report('TIME', 'main' if k==M else 'mini',c,ms,frame,'requests',','.join(map(str,counts)),'shift',dy,'fit',int(a['fit']),'cents',a['ship'],a['total'],'responseMs',net)
               return a
 
@@ -523,17 +535,24 @@ jobs:
                   return a.contains(document.elementFromPoint(x,y))?[x,y]:null""",link),6)
                   report('NOTE ready',k,'settled' if plain else 'pending',xy)
                   touch=True
+              direct_ios=os.getenv('SERIES')=='ioslink'
+              if direct_ios:
+                  require(TARGET=='iphone' and os.getenv('IOS_BACKEND')=='native' and not control and not rapid_mode)
+                  # Let SafariDriver translate an element click into a single gesture.
+                  # Do not reuse a low-level pointer source across navigations.
+                  touch=False
+                  report('TARGET',k,'settled' if plain else 'pending',xy)
               if touch and not control:
                   finger=tap_action(xy)
-              if os.getenv('SERIES')=='mobile':
+              if os.getenv('SERIES')=='mobile' or direct_ios:
                   js("""sessionStorage.removeItem('qaTapType');sessionStorage.removeItem('qaGuestTap');sessionStorage.removeItem('qaMiss');
                   const a=arguments[0],ev=[],t=performance.now(),plain=arguments[1];
                   for(const type of ['pointerdown','pointerup','pointercancel','touchstart','touchend','touchcancel','click'])window.addEventListener(type,e=>{
                       const hit=a.contains(e.target),busy=!!a.closest('main,.cart-offcanvas')?.querySelector('[data-badart-payment-choice][aria-busy=true]');
                       const age=Math.round(performance.now()-t);
                       ev.push([type,e.isTrusted,hit,busy,age]);sessionStorage.setItem('qaTapType',JSON.stringify(ev.slice(-9)));
-                      if(!hit){e.preventDefault();e.stopImmediatePropagation();return;}
-                      if(plain&&!sessionStorage.getItem('qaGuestTap'))sessionStorage.setItem('qaGuestTap',JSON.stringify([e.isTrusted,busy,age]));
+                      if(!hit){if(type==='click'){e.preventDefault();e.stopImmediatePropagation();}return;}
+                      if((plain||['pointerdown','touchstart','click'].includes(type))&&!sessionStorage.getItem('qaGuestTap'))sessionStorage.setItem('qaGuestTap',JSON.stringify([e.isTrusted,busy,age]));
                   },{once:true,capture:true,passive:false});""",link,plain)
               if rapid_mode:fast_sequence(k,True)
               elif not plain:start_change(k,c,True)
@@ -562,7 +581,19 @@ jobs:
               const matches=arguments[1]==='Banküberweisung -3%'?/Banküberweisung|Vorkasse/i.test(payment):payment.startsWith(arguments[1]);
               return [ship.startsWith('Standardversand '+arguments[0]),matches,totals,JSON.parse(sessionStorage.getItem('qaGuestTap')||'null')];""",c,pay),16)
               correct,selected,totals,tap=evidence
-              if os.getenv('SERIES')=='mobile':report('NOTE native mobile event',js("return JSON.parse(sessionStorage.getItem('qaTapType')||'null')"))
+              if os.getenv('SERIES')=='mobile' or direct_ios:
+                  events=js("return JSON.parse(sessionStorage.getItem('qaTapType')||'null')")
+                  report('NOTE native mobile event',events)
+                  if direct_ios:
+                      hits=[x for x in events or [] if x[1] and x[2]]
+                      names=[x[0] for x in hits]
+                      # During recalculation the storefront consumes click in the window capture phase.
+                      # A trusted down/up pair and the verified guest checkout also prove a completed input.
+                      pairs=any(start in names and end in names and names.index(start)<names.index(end) for start,end in [('pointerdown','pointerup'),('touchstart','touchend')])
+                      done=names.count('click')==1 or (not plain and pairs and any(z[3] for z in hits))
+                      check('trusted link input',done and names.count('click')<=1 and not any('cancel' in n for n in names))
+                      if not plain:check('first gesture during recalculation',any(z[3] for z in hits))
+                      report('IOS_INPUT',k,'settled' if plain else 'pending','touch',all(n in names for n in ('touchstart','touchend')),'busy',any(z[3] for z in hits),'trusted',names.count('click'))
               charge={DE:12715,NL:13499,BE:13499,CH:18714}[c] if pay!=BANK else {DE:12386,BE:13165}[c]
               same=correct and selected and set(totals)=={charge}
               if control:
@@ -636,7 +667,7 @@ jobs:
               window.guestCartMethods[arguments[0]]=[country.value,ship.value,pay.value];
               return {redirect:at(e.redirectEnd),start:at(e.requestStart),first:at(e.responseStart),end:at(e.responseEnd),bytes:e.encodedBodySize||0,html:e.decodedBodySize||0,server:(e.serverTiming||[]).length}""",c)
               require(timings)
-              if os.getenv('SERIES') in ['confirm','delivery','mobile']:check('direct cart',timings['redirect'] in (None,0))
+              if os.getenv('SERIES') in ['confirm','delivery','mobile','ioslink','origin']:check('direct cart',timings['redirect'] in (None,0))
               report('CLOCK','main' if k==M else 'mini',c,set_ms,frame,json.dumps(timings,separators=(',',':')))
           def alternatives():
               # Normal guest form only. All method IDs come from previously validated storefront responses.
@@ -776,14 +807,38 @@ jobs:
               b=context(M,countries[-1],CC)
               check('saved after reload',all(a[t]==b[t] for t in ['items','ship','total','pay']))
               report('VERIFY saved','main' if k==M else 'mini',countries[-1],b['ship'],b['total'])
+          def static_sample():
+              # A public, already linked, same-origin stylesheet gives an approximate
+              # comparison for latency and transfer without the cart calculation.
+              o=d.execute_async_script(r"""
+              const finish=arguments[arguments.length-1];
+              (async()=>{
+                if(location.origin!=='https://www.badart-shop.de'||location.pathname!='/checkout/cart')return null;
+                const publicCss=[...document.querySelectorAll('link[rel=stylesheet]')].map(e=>new URL(e.href))
+                  .filter(u=>u.origin===location.origin && /^\/(?:theme|bundles)\/[a-zA-Z0-9\/_.-]+\.css$/.test(u.pathname) && (!u.search||/^\?\d+$/.test(u.search)));
+                const u=publicCss.find(u=>u.pathname.endsWith('/all.css'))||publicCss[0];
+                if(!u)return null;
+                const s=performance.now();
+                const res=await fetch(u.href,{credentials:'same-origin',mode:'same-origin',redirect:'error',cache:'no-store'});
+                if(!res.ok||!res.headers.get('content-type')?.includes('css'))return null;
+                await res.arrayBuffer();
+                const a=performance.getEntriesByName(u.href,'resource').filter(a=>a.startTime>=s-.1);
+                const r=a[a.length-1];
+                if(!r||!r.responseStart)return null;
+                return [Math.round(r.responseStart-r.startTime),Math.round(r.responseEnd-r.responseStart),r.encodedBodySize||0,r.nextHopProtocol||'-',r.transferSize||0];
+              })().then(finish).catch(()=>finish(null))
+              """)
+              report('CSS_CONTROL',o)
           def series(k):
               nav(CART)
               popup()
               payment(CC)
               switch(M,DE)
               if k==O:drawer()
-              for c in [NL,BE,CH,BE,DE,NL]:
+              for i,c in enumerate([NL,BE,CH,BE,DE,NL]):
+                  if os.getenv('SERIES')=='origin' and i%2==0:static_sample()
                   switch(k,c,True)
+                  if os.getenv('SERIES')=='origin':time.sleep(.45)
           def test():
               global d
               stage('browser')
@@ -830,6 +885,14 @@ jobs:
               a=settled(M)
               report('SCRIPTS sfw header checkout theme',js("""return ['sfw-improved-shipping-selection','devc-header-shipping-country','tcinn-advanced-checkout-plugin','zenit-platform-stratus'].map(x=>[...document.scripts].some(s=>s.src.includes(x)))"""))
               require(a['country']==DE and a['pay']==PP)
+              if os.getenv('SERIES')=='ioslink':
+                  for k in (M,O):guarded('timings '+k,lambda:series(k))
+                  for k in (M,O):
+                      for plain in (True,False):guarded('control '+k if plain else 'checkout '+k,lambda:one_click(k,NL,CC,plain=plain))
+                  return
+              if os.getenv('SERIES')=='origin':
+                  for k in (M,O):guarded('timings '+k,lambda:series(k))
+                  return
               if os.getenv('SERIES')=='body':
                   guarded('check',lambda:series(M))
                   if not issues:guarded('response',alternatives)
