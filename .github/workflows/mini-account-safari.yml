@@ -24,6 +24,7 @@ jobs:
       TARGET: ${{ matrix.target }}
       CONSENT: necessary
       IOS_BACKEND: native
+      QA_EXISTING_CHOICE: ${{ contains(github.event.head_commit.message, '[existing-qa]') && 'yes' || 'no' }}
       QA_ADDRESS_SIGNALS: ${{ contains(github.event.head_commit.message, '[address-check]') && 'yes' || 'no' }}
       QA_CARD_PREVIEW: ${{ contains(github.event.head_commit.message, '[card-preview]') && 'yes' || 'no' }}
       QA_CURRENT_REVIEW: ${{ contains(github.event.head_commit.message, '[reconcile-current]') && 'yes' || 'no' }}
@@ -754,6 +755,60 @@ jobs:
                       p.value=os[0].value;p.dispatchEvent(new Event('change',{bubbles:true}));
                   }
                   return already;""",name,do)
+              def existing_address(verify=False):
+                  # Inspect native selectors only. No account edits, no creation, no default address changes.
+                  require(at('/checkout/confirm') and not guest and TARGET=='iphone')
+                  status=js(r"""
+                  const vis=e=>!!e&&!!e.getClientRects().length&&getComputedStyle(e).visibility!=='hidden';
+                  const buttons=[...document.querySelectorAll('main [data-address-manager="true"]')].filter(e=>vis(e)&&!e.matches('[type=submit], [disabled]'));
+                  const hint=[...document.querySelectorAll('main .alert-warning,.alert-warning')].some(e=>vis(e)&&/Rechnungsadresse.*noch keine Anrede festgelegt/i.test(e.innerText));
+                  const suitable=buttons.filter(e=>{try{
+                  const o=JSON.parse(e.getAttribute('data-address-manager-options'));
+                  return o.changeBilling===true&&new URL(o.addressManagerUrl,location.origin).href===location.origin+'/widgets/account/address-manager'&&
+                  ((e.tagName==='A'&&e.origin===location.origin&&e.pathname.startsWith('/account/address/'))||(e.tagName==='BUTTON'&&e.type==='button'));
+                  }catch{return false}});
+                  if((hint||arguments[0])&&suitable.length===1){const b=suitable[0];b.addEventListener('click',e=>e.preventDefault(),{once:true});b.click()}
+                  return {notice:hint,manager:buttons.length,billing:suitable.length};""",verify)
+                  log('ADDRESSUI',status)
+                  if (not status['notice'] and not verify) or status['billing']!=1:return None
+                  stage('inspect temporary address selector')
+                  wait("!!document.querySelector('.modal.show li[data-address-type=billing] input[name=billing]')",14)
+                  require(at('/checkout/confirm'))
+                  return js(r"""
+                  const form=[...document.querySelectorAll('.modal.show form')].find(e=>e.action===location.origin+'/widgets/account/address-manager/switch'&&e.method==='post');
+                  if(!form)return null;
+                  const bucket=form.closest('.modal.show'),ids=type=>[...bucket.querySelectorAll('li[data-address-type='+type+']')].map(e=>{
+                  const i=e.querySelector('input[type=radio][name='+type+']'),a=e.querySelector('.address');
+                  if(!i||!a||i.disabled||!/^[a-f0-9]{32}$/i.test(i.value)||i.value!==e.dataset.addressId||a.querySelector('.alert'))return null;
+                  const t=a.textContent.replace(/\s+/g,' ').trim();
+                  return {id:i.value,on:i.checked,de:/Deutschland\s*$/i.test(t),qa:/\b(?:BADART|TEST|TESTKUNDE|TESTBESTELLUNG|TESTKONTO|MUSTER|TESTADRESSE|MUSTERMANN|TESTSTRASSE)\b/i.test(t),salute:/\b(?:Frau|Herrn?|Familie|Firma|Divers|Keine Angabe)\b/i.test(t),vis:!!i.getClientRects().length}
+                  }).filter(Boolean);
+                  const b=ids('billing'),s=ids('shipping'),old=b.find(i=>i.on),ship=s.find(i=>i.on),
+                    alt=b.filter(i=>!i.on&&i.vis&&i.de&&i.qa&&i.salute&&s.some(v=>v.id===i.id&&v.de&&v.qa)),
+                    can=!!old&&!!ship&&old.qa&&ship.qa&&old.vis&&b.filter(i=>i.on).length===1&&s.filter(i=>i.on).length===1&&old.de&&ship.de&&alt.length===1;
+                  return {active:[old?.id,ship?.id],totals:{n:b.length,shipping:s.length,otherDE:b.filter(i=>i.de&&!i.on).length,eligible:alt.length,activeDE:!!old?.de&&!!ship?.de,can:can},
+                          session:can?[old.id,ship.id,alt[0].id]:null};""")
+              def billing_session(key,expected,ship):
+                  # The only accepted action updates Shopware checkout context. Never use an account or checkout order form.
+                  require(at('/checkout/confirm') and key!=expected and all(len(k)==32 for k in (key,expected,ship)))
+                  old=js('return performance.timeOrigin')
+                  chosen=js(r"""
+                  const [wanted,from,shipping]=arguments,form=[...document.querySelectorAll('.modal.show form')].find(e=>e.action===location.origin+'/widgets/account/address-manager/switch'&&e.method==='post');
+                  const root=form?.closest('.modal.show'),item=root?.querySelector('li[data-address-type=billing][data-address-id="'+wanted+'"] input[name=billing]');
+                  if(!root||!item||!item.getClientRects().length||item.disabled||item.value!==wanted||item.checked||root.querySelector('input[name=billing]:checked')?.value!==from||root.querySelector('input[name=shipping]:checked')?.value!==shipping)return false;
+                  item.click();return true;""",key,expected,ship)
+                  require(chosen)
+                  time.sleep(.45)
+                  require(at('/checkout/confirm'))
+                  require(js(r"""
+                  const [wanted,ship]=arguments,form=[...document.querySelectorAll('.modal.show form')].find(e=>e.action===location.origin+'/widgets/account/address-manager/switch'&&e.method==='post');
+                  if(!form||location.pathname!=='/checkout/confirm'||location.origin!=='https://www.badart-shop.de')return false;
+                  const b=form.querySelector('button#submit-button[type=submit]'),fields=new FormData(form);
+                  if(!b||b.disabled||!b.getClientRects().length||b.form!==form||b.hasAttribute('formaction')||b.hasAttribute('formmethod')||fields.get('billingAddressId')!==wanted||![ship,''].includes(fields.get('shippingAddressId'))||[...fields.keys()].some(k=>!['billingAddressId','shippingAddressId'].includes(k)))return false;
+                  setTimeout(()=>{if(b.isConnected&&b.form===form&&form.action===location.origin+'/widgets/account/address-manager/switch'&&form.method==='post'&&!b.hasAttribute('formaction'))b.click()},120);
+                  return true;""",key,ship))
+                  wait(lambda:at('/checkout/confirm') and js("return performance.timeOrigin!==arguments[0]&&document.readyState==='complete'&&!!document.querySelector('main input[name=paymentMethodId]:checked')",old),45)
+                  time.sleep(2)
               def review_signals(allow_expand=False):
                   require(at('/checkout/confirm'))
                   return js(r"""
@@ -834,6 +889,38 @@ jobs:
                   log('VIEWFINAL',review_signals(False))
                   if os.getenv('QA_ADDRESS_SIGNALS')=='yes':address_summary('ADDRESSCARD')
                   require(at('/checkout/confirm') and not end['accepted'])
+                  if os.getenv('QA_EXISTING_CHOICE')=='yes' and not any(end['visible']) and end['card'] and end['sameTotal'] and not end['alerts']:
+                      stage('existing QA address availability - no personal output')
+                      data=existing_address()
+                      log('EXISTING',data['totals'] if data else {'manager':False})
+                      if data and data['session']:
+                          oldid,shipid,temp=data['session']
+                          try:
+                              stage('eligible German QA address, checkout session only')
+                              billing_session(temp,oldid,shipid)
+                              address_summary('ALTSTATUS')
+                              for i in range(16):
+                                  end=frame_state()
+                                  if all(end['visible']):break
+                                  time.sleep(1)
+                              log('ALTCARD',end)
+                              require(end['sameTotal'] and end['card'] and not end['accepted'])
+                          finally:
+                              stage('restore current session billing selection')
+                              nav(CART)
+                              settled(M)
+                              require(option(cc) is True and sorted((r['id'],r['amt'],r['n']) for r in rows())==before[0])
+                              require(js("""const b=document.querySelector('main a.begin-checkout-btn');if(!b||b.href!==location.origin+'/checkout/confirm'||!b.getClientRects().length)return false;
+                              setTimeout(()=>{if(b.isConnected&&location.pathname==='/checkout/cart'&&b.href===location.origin+'/checkout/confirm')b.click()},100);return true"""))
+                              wait("location.pathname==='/checkout/confirm'&&document.readyState==='complete'&&!!document.querySelector('main input[name=paymentMethodId]:checked')",45)
+                              time.sleep(1.5)
+                              actual=existing_address(True)
+                              require(actual and actual['active'][1]==shipid and actual['active'][0] in (temp,oldid))
+                              if actual['active'][0]==temp:
+                                  billing_session(oldid,temp,shipid)
+                                  actual=existing_address(True)
+                              require(actual and actual['active']==[oldid,shipid])
+                              report('ADDRESSRESTORED original checkout selections verified')
                   check('card selected with correct total',end['card'] and end['sameTotal'] and not end['alerts'])
                   check('four visible card fields in bounds',all(end['visible']) and all(end['fit']))
                   check('final controls without acceptance or purchase',end['terms']==1 and end['order']==1 and end['orderFit'])
