@@ -13,7 +13,7 @@ jobs:
       fail-fast: false
       max-parallel: 2
       matrix:
-        include: ${{ fromJSON(contains(github.event.head_commit.message, '[full-guest]') && '[{"target":"android-phone","os":"ubuntu-24.04"},{"target":"safari","os":"macos-15-intel"},{"target":"chrome","os":"windows-2025"},{"target":"edge","os":"windows-2025"},{"target":"chrome","profile":"touch-layout","os":"windows-2025"},{"target":"iphone","os":"macos-15-intel"},{"target":"firefox","os":"windows-2025"}]' || contains(github.event.head_commit.message, '[rapid-guest]') && '[{"target":"safari","os":"macos-15-intel","series":"rapid"},{"target":"chrome","os":"windows-2025","series":"rapid"},{"target":"edge","os":"windows-2025","series":"rapid"},{"target":"chrome","profile":"touch-layout","os":"windows-2025","series":"rapid"},{"target":"firefox","os":"windows-2025","series":"rapid"}]' || '[{"target":"safari","os":"macos-15-intel","series":"body"},{"target":"iphone","os":"macos-15-intel","series":"mobile"}]') }}
+        include: ${{ fromJSON(contains(github.event.head_commit.message, '[full-guest]') && '[{"target":"android-phone","os":"ubuntu-24.04"},{"target":"safari","os":"macos-15-intel"},{"target":"chrome","os":"windows-2025"},{"target":"edge","os":"windows-2025"},{"target":"chrome","profile":"touch-layout","os":"windows-2025"},{"target":"iphone","os":"macos-15-intel"},{"target":"firefox","os":"windows-2025"}]' || contains(github.event.head_commit.message, '[rapid-guest]') && '[{"target":"safari","os":"macos-15-intel","series":"rapid"},{"target":"chrome","os":"windows-2025","series":"rapid"},{"target":"edge","os":"windows-2025","series":"rapid"},{"target":"chrome","profile":"touch-layout","os":"windows-2025","series":"rapid"},{"target":"firefox","os":"windows-2025","series":"rapid"}]' || '[{"target":"safari","os":"macos-15-intel","series":"confirm"},{"target":"iphone","os":"macos-15","series":"mobile"},{"target":"chrome","os":"windows-2025","series":"confirm"},{"target":"firefox","os":"windows-2025","series":"confirm"},{"target":"chrome","profile":"touch-layout","os":"windows-2025","series":"confirm"}]') }}
     concurrency:
       group: badart-guest-country-${{ matrix.profile || matrix.target }}
       cancel-in-progress: false
@@ -345,7 +345,7 @@ jobs:
                   check('single configuration and no redraw requests',counts==[1,0,0,0])
                   check('fits width',a['fit'])
                   check('stable checkout position',abs(dy)<=3)
-                  check('sum and postage',goods(a)+a['ship']==a['total'] and (a['ship']>0 if os.getenv('SERIES')=='delivery' else a['ship']=={DE:1750,BE:2350,NL:2350,CH:9500}[c]))
+                  check('sum and postage',goods(a)+a['ship']==a['total'] and (a['ship']>0 if c not in (DE,NL,BE,CH) else a['ship']=={DE:1750,BE:2350,NL:2350,CH:9500}[c]))
                   if k==O:
                       b=context(M,c,a['pay'])
                       check('same carts',all(a[t]==b[t] for t in ['items','ship','total','pay']))
@@ -577,7 +577,7 @@ jobs:
               payment(PP)
               switch(M,NL)
               unit=goods(settled(M))
-              if TARGET=='safari' and os.getenv('SERIES')!='confirm':
+              if TARGET=='safari':
                   stage('exact amount')
                   plan=exact_plan(unit)
                   nav(CART)
@@ -835,6 +835,7 @@ jobs:
                   if not issues:guarded('response',alternatives)
                   return
               if os.getenv('SERIES')=='mobile':
+                  for k in (O,M):guarded('timings '+k,lambda:series(k))
                   # Same trusted touch action on settled controls and during a single recalculation.
                   for k in (O,M):
                       for plain in (True,False):guarded('control '+k if plain else 'checkout '+k,lambda:one_click(k,NL,CC,plain=plain))
@@ -849,6 +850,10 @@ jobs:
               if os.getenv('SERIES')=='profile':
                   guarded('compare',alternatives)
                   return
+              if TARGET=='safari' and os.getenv('SERIES')=='confirm':
+                  report('NOTE standard delivery all countries')
+                  for k in (M,O):guarded('delivery '+k,lambda:sweep(k))
+                  report('NOTE delivery complete')
               scenarios=[(M,NL,CC),(O,NL,CC),(M,BE,PP),(O,CH,PP),(M,DE,BANK),(O,BE,BANK)]
               unavailable=set()
               for k,c,pay in scenarios:
