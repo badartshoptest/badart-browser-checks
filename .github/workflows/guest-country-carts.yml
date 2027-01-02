@@ -13,7 +13,7 @@ jobs:
       fail-fast: false
       max-parallel: 2
       matrix:
-        include: ${{ fromJSON(contains(github.event.head_commit.message, '[full-guest]') && '[{"target":"android-phone","os":"ubuntu-24.04"},{"target":"safari","os":"macos-15-intel"},{"target":"chrome","os":"windows-2025"},{"target":"edge","os":"windows-2025"},{"target":"chrome","profile":"touch-layout","os":"windows-2025"},{"target":"iphone","os":"macos-15-intel"},{"target":"firefox","os":"windows-2025"}]' || contains(github.event.head_commit.message, '[rapid-guest]') && '[{"target":"safari","os":"macos-15-intel","series":"rapid"},{"target":"chrome","os":"windows-2025","series":"rapid"},{"target":"edge","os":"windows-2025","series":"rapid"},{"target":"chrome","profile":"touch-layout","os":"windows-2025","series":"rapid"},{"target":"firefox","os":"windows-2025","series":"rapid"}]' || '[{"target":"safari","os":"macos-15","series":"body"}]') }}
+        include: ${{ fromJSON(contains(github.event.head_commit.message, '[full-guest]') && '[{"target":"android-phone","os":"ubuntu-24.04"},{"target":"safari","os":"macos-15-intel"},{"target":"chrome","os":"windows-2025"},{"target":"edge","os":"windows-2025"},{"target":"chrome","profile":"touch-layout","os":"windows-2025"},{"target":"iphone","os":"macos-15-intel"},{"target":"firefox","os":"windows-2025"}]' || contains(github.event.head_commit.message, '[rapid-guest]') && '[{"target":"safari","os":"macos-15-intel","series":"rapid"},{"target":"chrome","os":"windows-2025","series":"rapid"},{"target":"edge","os":"windows-2025","series":"rapid"},{"target":"chrome","profile":"touch-layout","os":"windows-2025","series":"rapid"},{"target":"firefox","os":"windows-2025","series":"rapid"}]' || '[{"target":"iphone","os":"macos-15","series":"mobile"}]') }}
     concurrency:
       group: badart-guest-country-${{ matrix.profile || matrix.target }}
       cancel-in-progress: false
@@ -492,7 +492,7 @@ jobs:
               persisted=context(M,CH,CC)
               check('country after refresh',persisted['total']==18714 and persisted['ship']==9500)
               one_click(k,CH,CC,True)
-          def one_click(k,c,pay,rapid_mode=False,control=False):
+          def one_click(k,c,pay,rapid_mode=False,control=False,plain=False):
               nav(CART)
               popup()
               a=payment(pay)
@@ -500,6 +500,10 @@ jobs:
               if pay==BANK:start=DE if c!=DE else BE
               if a['country']!=start:switch(M,start)
               if k==O:drawer()
+              if plain:
+                  switch(k,c)
+                  start=c
+                  time.sleep(1.7)
               stage('align checkout link')
               a=context(k,start,pay)
               check('within viewport',a['fit'])
@@ -511,17 +515,28 @@ jobs:
               xy=wait(lambda:js("""const a=arguments[0],r=a.getBoundingClientRect(),x=Math.round(r.left+r.width*.45),y=Math.round(r.top+r.height*.5);return a.contains(document.elementFromPoint(x,y))?[x,y]:null""",link),8)
               stage('one click')
               touch=(TARGET=='iphone' and os.getenv('IOS_BACKEND')=='native') or os.getenv('PROFILE')=='touch-layout'
-              if os.getenv('SERIES')=='mobile':touch=False
+              if os.getenv('SERIES')=='mobile':
+                  time.sleep(.8)
+                  xy=wait(lambda:js("""const a=arguments[0],r=a.getBoundingClientRect(),v=window.visualViewport;
+                  const x=Math.round(r.left+r.width*.5),y=Math.round(r.top+r.height*.5);
+                  if(!v||x<v.offsetLeft||x>v.offsetLeft+v.width||y<v.offsetTop||y>v.offsetTop+v.height)return null;
+                  return a.contains(document.elementFromPoint(x,y))?[x,y]:null""",link),6)
+                  report('NOTE ready',k,'settled' if plain else 'pending',xy)
+                  touch=True
               if touch and not control:
                   finger=tap_action(xy)
               if os.getenv('SERIES')=='mobile':
-                  js("""sessionStorage.removeItem('qaTapType');
-                  const a=arguments[0];
-                  for(const type of ['pointerdown','touchstart','click'])window.addEventListener(type,e=>{
-                      if(a.contains(e.target)&&!sessionStorage.getItem('qaTapType'))sessionStorage.setItem('qaTapType',JSON.stringify([type,e.isTrusted]));
-                  },{once:true,capture:true});""",link)
+                  js("""sessionStorage.removeItem('qaTapType');sessionStorage.removeItem('qaGuestTap');sessionStorage.removeItem('qaMiss');
+                  const a=arguments[0],ev=[],t=performance.now(),plain=arguments[1];
+                  for(const type of ['pointerdown','pointerup','pointercancel','touchstart','touchend','touchcancel','click'])window.addEventListener(type,e=>{
+                      const hit=a.contains(e.target),busy=!!a.closest('main,.cart-offcanvas')?.querySelector('[data-badart-payment-choice][aria-busy=true]');
+                      const age=Math.round(performance.now()-t);
+                      ev.push([type,e.isTrusted,hit,busy,age]);sessionStorage.setItem('qaTapType',JSON.stringify(ev.slice(-9)));
+                      if(!hit){e.preventDefault();e.stopImmediatePropagation();return;}
+                      if(plain&&!sessionStorage.getItem('qaGuestTap'))sessionStorage.setItem('qaGuestTap',JSON.stringify([e.isTrusted,busy,age]));
+                  },{once:true,capture:true,passive:false});""",link,plain)
               if rapid_mode:fast_sequence(k,True)
-              else:start_change(k,c,True)
+              elif not plain:start_change(k,c,True)
               try:
                   if control:
                       # Separate diagnostic on a fresh page. Never credit this to touch input.
@@ -533,6 +548,7 @@ jobs:
                   wait(lambda:at('/checkout/register'),16)
               except WebDriverException as e:
                   if at('/checkout/cart'):
+                      report('NOTE event sequence',k,'settled' if plain else 'pending',js("return JSON.parse(sessionStorage.getItem('qaTapType')||'null')"))
                       report('NO NAV',k,c,pay,type(e).__name__,js("""return [sessionStorage.getItem('qaMiss')==='1',JSON.parse(sessionStorage.getItem('qaGuestTap')||'null'),!!document.querySelector('.cart-offcanvas.show'),!!document.querySelector('.ba-land-note'),!!document.querySelector('.alert-danger')]"""))
                   raise
               require(at('/checkout/register'))
@@ -554,7 +570,7 @@ jobs:
                   check('programmatic only',same)
                   return
               ok=same and bool(tap and tap[0] and (tap[1] or not rapid_mode))
-              report('CLICK','main' if k==M else 'mini',c,pay,'country',correct,'pay',selected,'total',totals,'pointer',tap,'PASS' if ok else 'FAIL')
+              report('NOTE control' if plain else 'CLICK','main' if k==M else 'mini',c,pay,'country',correct,'pay',selected,'total',totals,'pointer',tap,'PASS' if ok else 'FAIL')
               check('checkout matches',ok)
           def fees(anchor):
               nav(CART)
@@ -819,9 +835,9 @@ jobs:
                   if not issues:guarded('response',alternatives)
                   return
               if os.getenv('SERIES')=='mobile':
-                  # Native iOS driver clicks with independent event evidence for the real checkout link.
-                  for k in (O,M):guarded('timings '+k,lambda:series(k))
-                  for k in (O,M):guarded('checkout '+k,lambda:one_click(k,NL,CC))
+                  # Same trusted touch action on settled controls and during a single recalculation.
+                  for k in (O,M):
+                      for plain in (True,False):guarded('control '+k if plain else 'checkout '+k,lambda:one_click(k,NL,CC,plain=plain))
                   return
               if os.getenv('SERIES')=='delivery':
                   for k in (M,O):guarded('delivery '+k,lambda:sweep(k))
