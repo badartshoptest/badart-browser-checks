@@ -13,7 +13,7 @@ jobs:
       fail-fast: false
       max-parallel: 2
       matrix:
-        include: ${{ fromJSON(contains(github.event.head_commit.message, '[check-ios-input]') && '[{"target":"iphone","profile":"ios-cal","os":"macos-15","series":"calibrate"},{"target":"iphone","profile":"ios-xcuitest","os":"macos-15","series":"calibrate"}]' || contains(github.event.head_commit.message, '[guest-ios-link]') && '[{"target":"iphone","os":"macos-15","series":"ioslink"},{"target":"safari","os":"macos-15-intel","series":"origin"},{"target":"iphone","profile":"ios-large","os":"macos-15","series":"ioslink"}]' || contains(github.event.head_commit.message, '[full-guest]') && '[{"target":"android-phone","os":"ubuntu-24.04"},{"target":"safari","os":"macos-15-intel"},{"target":"chrome","os":"windows-2025"},{"target":"edge","os":"windows-2025"},{"target":"chrome","profile":"touch-layout","os":"windows-2025"},{"target":"iphone","os":"macos-15-intel"},{"target":"firefox","os":"windows-2025"}]' || contains(github.event.head_commit.message, '[rapid-guest]') && '[{"target":"safari","os":"macos-15-intel","series":"rapid"},{"target":"chrome","os":"windows-2025","series":"rapid"},{"target":"edge","os":"windows-2025","series":"rapid"},{"target":"chrome","profile":"touch-layout","os":"windows-2025","series":"rapid"},{"target":"firefox","os":"windows-2025","series":"rapid"}]' || '[{"target":"safari","os":"macos-15-intel","series":"confirm"},{"target":"chrome","os":"windows-2025","series":"confirm"}]') }}
+        include: ${{ fromJSON(contains(github.event.head_commit.message, '[cart-parse-pairs]') && '[{"target":"safari","os":"macos-15-intel","series":"compare"},{"target":"iphone","os":"macos-15","series":"compare"}]' || contains(github.event.head_commit.message, '[check-ios-input]') && '[{"target":"iphone","profile":"ios-cal","os":"macos-15","series":"calibrate"},{"target":"iphone","profile":"ios-xcuitest","os":"macos-15","series":"calibrate"}]' || contains(github.event.head_commit.message, '[guest-ios-link]') && '[{"target":"iphone","os":"macos-15","series":"ioslink"},{"target":"safari","os":"macos-15-intel","series":"origin"},{"target":"iphone","profile":"ios-large","os":"macos-15","series":"ioslink"}]' || contains(github.event.head_commit.message, '[full-guest]') && '[{"target":"android-phone","os":"ubuntu-24.04"},{"target":"safari","os":"macos-15-intel"},{"target":"chrome","os":"windows-2025"},{"target":"edge","os":"windows-2025"},{"target":"chrome","profile":"touch-layout","os":"windows-2025"},{"target":"iphone","os":"macos-15-intel"},{"target":"firefox","os":"windows-2025"}]' || contains(github.event.head_commit.message, '[rapid-guest]') && '[{"target":"safari","os":"macos-15-intel","series":"rapid"},{"target":"chrome","os":"windows-2025","series":"rapid"},{"target":"edge","os":"windows-2025","series":"rapid"},{"target":"chrome","profile":"touch-layout","os":"windows-2025","series":"rapid"},{"target":"firefox","os":"windows-2025","series":"rapid"}]' || '[{"target":"safari","os":"macos-15-intel","series":"confirm"},{"target":"chrome","os":"windows-2025","series":"confirm"}]') }}
     concurrency:
       group: badart-guest-country-${{ matrix.profile || matrix.target }}
       cancel-in-progress: false
@@ -233,13 +233,13 @@ jobs:
               if not js("return !!document.querySelector('.cart-offcanvas.show')"):
                   time.sleep(1.4)
                   popup()
-                  if os.getenv('SERIES') in ['mobile','calibrate']:
+                  if os.getenv('SERIES') in ['mobile','calibrate','compare'] and TARGET=='iphone':
                       stage('visible mobile header')
                       wait('document.readyState==="complete" && !!document.querySelector(".header-cart-btn")')
                       js("window.scrollTo(0,0)")
                       time.sleep(1.7)
                       popup()
-                  if os.getenv('PROFILE')=='touch-layout' or os.getenv('SERIES') in ['mobile','calibrate']:
+                  if os.getenv('PROFILE')=='touch-layout' or (os.getenv('SERIES') in ['mobile','calibrate','compare'] and TARGET=='iphone'):
                       wait('document.readyState!=="loading"&&!!document.querySelector(".header-cart-btn")')
                       stage('header touch')
                       pt=wait(lambda:js("""for(const e of document.querySelectorAll('[data-off-canvas-cart] a.header-cart-btn')){
@@ -254,7 +254,7 @@ jobs:
                           require(header)
                           trusted_tap(header,pt)
                       else:tap_action(pt).perform()
-                      if os.getenv('SERIES') in ['mobile','calibrate']:
+                      if os.getenv('SERIES') in ['mobile','calibrate','compare'] and TARGET=='iphone':
                           time.sleep(2.5)
                           # Only setup. Use the visible button when no tap ever reached the header.
                           if at('/checkout/cart') and js("return !sessionStorage.getItem('qaHeader')&&!document.querySelector('.cart-offcanvas')"):
@@ -365,7 +365,7 @@ jobs:
                   if k==O:
                       b=context(M,c,a['pay'])
                       check('same carts',all(a[t]==b[t] for t in ['items','ship','total','pay']))
-                  if os.getenv('SERIES') in ['profile','confirm','delivery','mobile','body','ioslink','origin','calibrate']:slices(k,c,ms,frame)
+                  if os.getenv('SERIES') in ['profile','confirm','delivery','mobile','body','ioslink','origin','calibrate','compare']:slices(k,c,ms,frame)
                   report('TIME', 'main' if k==M else 'mini',c,ms,frame,'requests',','.join(map(str,counts)),'shift',dy,'fit',int(a['fit']),'cents',a['ship'],a['total'],'responseMs',net)
               return a
 
@@ -729,7 +729,7 @@ jobs:
               window.guestCartMethods[arguments[0]]=[country.value,ship.value,pay.value];
               return {redirect:at(e.redirectEnd),start:at(e.requestStart),first:at(e.responseStart),end:at(e.responseEnd),bytes:e.encodedBodySize||0,html:e.decodedBodySize||0,server:(e.serverTiming||[]).length}""",c)
               require(timings)
-              if os.getenv('SERIES') in ['confirm','delivery','mobile','ioslink','origin','calibrate']:check('direct cart',timings['redirect'] in (None,0))
+              if os.getenv('SERIES') in ['confirm','delivery','mobile','ioslink','origin','calibrate','compare']:check('direct cart',timings['redirect'] in (None,0))
               report('CLOCK','main' if k==M else 'mini',c,set_ms,frame,json.dumps(timings,separators=(',',':')))
           def alternatives():
               # Normal guest form only. All method IDs come from previously validated storefront responses.
@@ -869,6 +869,50 @@ jobs:
               b=context(M,countries[-1],CC)
               check('saved after reload',all(a[t]==b[t] for t in ['items','ship','total','pay']))
               report('VERIFY saved','main' if k==M else 'mini',countries[-1],b['ship'],b['total'])
+          def parse_pairs(k):
+              # Only inside the isolated browser. Never intercept a request, change a server
+              # response, alter a selection or navigate to checkout. The full body is received.
+              nav(CART)
+              popup()
+              payment(CC)
+              switch(M,DE)
+              if k==O:drawer()
+              for i,c in enumerate([NL,BE,CH,BE,DE,NL,NL,BE,CH,BE,DE,NL]):
+                  if i==6:switch(k,DE)
+                  fragment=bool((i%2)^(i//6)^int(k==O))
+                  stage('parse comparison')
+                  require(js("""const compact=arguments[0];
+                  if(location.pathname!=='/checkout/cart'||window.qaParser)return false;
+                  const original=DOMParser.prototype.parseFromString, bench={};
+                  const restore=()=>{DOMParser.prototype.parseFromString=original;delete window.qaParser};
+                  window.qaParser={restore,bench};
+                  DOMParser.prototype.parseFromString=function(text,type){
+                    if(type!=='text/html'||typeof text!=='string'||text.length<100000||!text.includes('checkout-aside-summary-list'))return original.call(this,text,type);
+                    DOMParser.prototype.parseFromString=original;
+                    const t=performance.now();
+                    const open=text.search(/<main[ >]/i),end=text.indexOf('</main>',open);
+                    const candidate=open>=0&&end>open&&!/<main[ >]/i.test(text.slice(open+1))&&text.indexOf('</main>',end+7)<0?text.slice(open,end+7):'';
+                    const doc=original.call(this,compact&&candidate?candidate:text,type);
+                    const elapsed=performance.now()-t;
+                    bench.inspect=()=>{
+                      const other=original.call(new DOMParser(),compact?text:candidate,type);
+                      const a=doc.querySelectorAll('main'),b=other.querySelectorAll('main');
+                      return [Math.round(elapsed),text.length,candidate.length,a.length===1&&b.length===1&&a[0].isEqualNode(b[0])];
+                    };
+                    return doc;
+                  };
+                  return true;""",fragment))
+                  try:
+                      a=switch(k,c,True)
+                      v=js("return window.qaParser?.bench?.inspect?.()||null")
+                      report('PARSE','main' if k==M else 'mini',c,'fragment' if fragment else 'page',v)
+                      require(v and v[2]>500 and v[2]<v[1] and v[3] is True)
+                  finally:
+                      js("window.qaParser?.restore()")
+                  time.sleep(.6)
+              nav(CART)
+              b=context(M,NL,CC)
+              check('final persisted cart',all(a[t]==b[t] for t in ['items','ship','total','pay']))
           def static_sample():
               # A public, already linked, same-origin stylesheet gives an approximate
               # comparison for latency and transfer without the cart calculation.
@@ -962,6 +1006,9 @@ jobs:
                   for k in (M,O):guarded('timings '+k,lambda:series(k))
                   for k in (M,O):
                       for plain in (True,False):guarded('control '+k if plain else 'checkout '+k,lambda:one_click(k,NL,CC,plain=plain))
+                  return
+              if os.getenv('SERIES')=='compare':
+                  for k in (M,O):guarded('parser '+k,lambda:parse_pairs(k))
                   return
               if os.getenv('SERIES')=='origin':
                   for k in (M,O):guarded('timings '+k,lambda:series(k))
