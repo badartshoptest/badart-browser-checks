@@ -13,7 +13,7 @@ jobs:
       fail-fast: false
       max-parallel: 2
       matrix:
-        include: ${{ fromJSON(contains(github.event.head_commit.message, '[full-guest]') && '[{"target":"android-phone","os":"ubuntu-24.04"},{"target":"safari","os":"macos-15-intel"},{"target":"chrome","os":"windows-2025"},{"target":"edge","os":"windows-2025"},{"target":"chrome","profile":"touch-layout","os":"windows-2025"},{"target":"iphone","os":"macos-15-intel"},{"target":"firefox","os":"windows-2025"}]' || '[{"target":"safari","os":"macos-15-intel","series":"rapid"},{"target":"chrome","os":"windows-2025","series":"rapid"},{"target":"edge","os":"windows-2025","series":"rapid"},{"target":"chrome","profile":"touch-layout","os":"windows-2025","series":"rapid"},{"target":"firefox","os":"windows-2025","series":"rapid"}]') }}
+        include: ${{ fromJSON(contains(github.event.head_commit.message, '[full-guest]') && '[{"target":"android-phone","os":"ubuntu-24.04"},{"target":"safari","os":"macos-15-intel"},{"target":"chrome","os":"windows-2025"},{"target":"edge","os":"windows-2025"},{"target":"chrome","profile":"touch-layout","os":"windows-2025"},{"target":"iphone","os":"macos-15-intel"},{"target":"firefox","os":"windows-2025"}]' || contains(github.event.head_commit.message, '[rapid-guest]') && '[{"target":"safari","os":"macos-15-intel","series":"rapid"},{"target":"chrome","os":"windows-2025","series":"rapid"},{"target":"edge","os":"windows-2025","series":"rapid"},{"target":"chrome","profile":"touch-layout","os":"windows-2025","series":"rapid"},{"target":"firefox","os":"windows-2025","series":"rapid"}]' || '[{"target":"iphone","profile":"ios-safari","os":"macos-15-intel"}]') }}
     concurrency:
       group: badart-guest-country-${{ matrix.profile || matrix.target }}
       cancel-in-progress: false
@@ -72,7 +72,13 @@ jobs:
           if [[ "$TARGET" == "iphone" ]]; then
             SIM=$(python -c "import json;print(json.load(open('mobile-capabilities.json'))['appium:udid'])")
             open -a Simulator --args -CurrentDeviceUDID "$SIM" >/dev/null 2>&1 &
-            sleep 15
+            if [[ "$PROFILE" == "ios-safari" ]]; then
+              # Warm MobileSafari before creating a WebDriver session. No storefront visit yet.
+              xcrun simctl launch "$SIM" com.apple.mobilesafari >/dev/null || true
+              sleep 28
+            else
+              sleep 15
+            fi
             if [[ "$PROFILE" == "ios-xcuitest" ]]; then
               python - <<'PY'
           import json
@@ -452,7 +458,7 @@ jobs:
               persisted=context(M,CH,CC)
               check('country after refresh',persisted['total']==18714 and persisted['ship']==9500)
               one_click(k,CH,CC,True)
-          def one_click(k,c,pay,rapid_mode=False):
+          def one_click(k,c,pay,rapid_mode=False,control=False):
               nav(CART)
               popup()
               a=payment(pay)
@@ -471,12 +477,16 @@ jobs:
               xy=wait(lambda:js("""const a=arguments[0],r=a.getBoundingClientRect(),x=Math.round(r.left+r.width*.45),y=Math.round(r.top+r.height*.5);return a.contains(document.elementFromPoint(x,y))?[x,y]:null""",link),8)
               stage('one click')
               touch=(TARGET=='iphone' and os.getenv('IOS_BACKEND')=='native') or os.getenv('PROFILE')=='touch-layout'
-              if touch:
+              if touch and not control:
                   finger=tap_action(xy)
               if rapid_mode:fast_sequence(k,True)
               else:start_change(k,c,True)
               try:
-                  if touch:finger.perform()
+                  if control:
+                      # Separate diagnostic on a fresh page. Never credit this to touch input.
+                      require(TARGET=='iphone' and not rapid_mode)
+                      js("""const a=arguments[0];if(a?.isConnected&&a.href===location.origin+'/checkout/confirm')a.click();else throw Error('missing checkout')""",link)
+                  elif touch:finger.perform()
                   else:link.click()
                   stage('verify checkout')
                   wait(lambda:at('/checkout/register'),16)
@@ -496,7 +506,12 @@ jobs:
               return [ship.startsWith('Standardversand '+arguments[0]),matches,totals,JSON.parse(sessionStorage.getItem('qaGuestTap')||'null')];""",c,pay),16)
               correct,selected,totals,tap=evidence
               charge={DE:12715,NL:13499,BE:13499,CH:18714}[c] if pay!=BANK else {DE:12386,BE:13165}[c]
-              ok=correct and selected and set(totals)=={charge} and bool(tap and tap[0] and (tap[1] or not rapid_mode))
+              same=correct and selected and set(totals)=={charge}
+              if control:
+                  report('DOM ONLY','main' if k==M else 'mini',c,pay,'country',correct,'pay',selected,'total',totals,'MATCH' if same else 'MISMATCH')
+                  check('programmatic only',same)
+                  return
+              ok=same and bool(tap and tap[0] and (tap[1] or not rapid_mode))
               report('CLICK','main' if k==M else 'mini',c,pay,'country',correct,'pay',selected,'total',totals,'pointer',tap,'PASS' if ok else 'FAIL')
               check('checkout matches',ok)
           def fees(anchor):
@@ -564,15 +579,19 @@ jobs:
               global d
               stage('browser')
               require(BASE=='https://www.badart-shop.de' and TARGET in ['iphone','safari','chrome','firefox','edge','android-phone'])
-              try:
-                  d=create_driver()
-              except WebDriverException as e:
-                  if TARGET!='iphone' or os.getenv('PROFILE')!='ios-xcuitest':raise
-                  stage('XCUITest session unavailable before storefront')
-                  report('BOOT unavailable',type(e).__name__,'WDA' if 'webdriveragent' in str(e).lower() else 'driver')
-                  os.environ['IOS_BACKEND']='native'
-                  stage('native Safari driver')
-                  d=create_driver()
+              from urllib3.exceptions import ReadTimeoutError
+              attempts=3 if TARGET=='iphone' else 1
+              for attempt in range(attempts):
+                  try:
+                      d=create_driver()
+                      break
+                  except (WebDriverException,ReadTimeoutError) as e:
+                      flags=['session not created','simulator','device','timeout','failed to establish','permission','remote automation','connection refused','unexpectedly exited']
+                      report('BOOT unavailable',type(e).__name__,*[key for key in flags if key in str(e).lower()])
+                      if attempt==attempts-1 or 'permission' in str(e).lower() or 'remote automation' in str(e).lower():raise
+                      stage('native Safari before storefront')
+                      os.environ['IOS_BACKEND']='native'
+                      time.sleep(20)
               if TARGET=='iphone':report('DRIVER iOS',os.getenv('IOS_BACKEND'))
               caps=d.capabilities
               which=str(caps.get('browserName','')).lower()
@@ -606,8 +625,15 @@ jobs:
                   for k in (M,O):guarded('rapid '+k,lambda:rapid(k))
                   return
               for k in (M,O):guarded('timings '+k,lambda:series(k))
-              for k,c,pay in [(M,NL,CC),(O,NL,CC),(M,BE,PP),(O,CH,PP),(M,DE,BANK),(O,BE,BANK)]:
-                  guarded('checkout '+k+' '+c+' '+pay,lambda:one_click(k,c,pay))
+              scenarios=[(M,NL,CC),(O,NL,CC),(M,BE,PP),(O,CH,PP),(M,DE,BANK),(O,BE,BANK)]
+              unavailable=set()
+              for k,c,pay in scenarios:
+                  if k not in unavailable:
+                      before=len(issues)
+                      guarded('checkout '+k+' '+c+' '+pay,lambda:one_click(k,c,pay))
+                      if len(issues)>before and TARGET=='iphone':unavailable.add(k)
+                  if k in unavailable:
+                      guarded('diagnostic '+k+' '+c+' '+pay,lambda:one_click(k,c,pay,control=True))
               guarded('delivery',lambda:fees(anchor))
           try:
               guarded('start',test)
