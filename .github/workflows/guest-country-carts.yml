@@ -13,7 +13,7 @@ jobs:
       fail-fast: false
       max-parallel: 2
       matrix:
-        include: ${{ fromJSON(contains(github.event.head_commit.message, '[full-guest]') && '[{"target":"android-phone","os":"ubuntu-24.04"},{"target":"safari","os":"macos-15-intel"},{"target":"chrome","os":"windows-2025"},{"target":"edge","os":"windows-2025"},{"target":"chrome","profile":"touch-layout","os":"windows-2025"},{"target":"iphone","os":"macos-15-intel"},{"target":"firefox","os":"windows-2025"}]' || contains(github.event.head_commit.message, '[rapid-guest]') && '[{"target":"safari","os":"macos-15-intel","series":"rapid"},{"target":"chrome","os":"windows-2025","series":"rapid"},{"target":"edge","os":"windows-2025","series":"rapid"},{"target":"chrome","profile":"touch-layout","os":"windows-2025","series":"rapid"},{"target":"firefox","os":"windows-2025","series":"rapid"}]' || '[{"target":"iphone","profile":"ios-safari","os":"macos-15-intel"}]') }}
+        include: ${{ fromJSON(contains(github.event.head_commit.message, '[full-guest]') && '[{"target":"android-phone","os":"ubuntu-24.04"},{"target":"safari","os":"macos-15-intel"},{"target":"chrome","os":"windows-2025"},{"target":"edge","os":"windows-2025"},{"target":"chrome","profile":"touch-layout","os":"windows-2025"},{"target":"iphone","os":"macos-15-intel"},{"target":"firefox","os":"windows-2025"}]' || contains(github.event.head_commit.message, '[rapid-guest]') && '[{"target":"safari","os":"macos-15-intel","series":"rapid"},{"target":"chrome","os":"windows-2025","series":"rapid"},{"target":"edge","os":"windows-2025","series":"rapid"},{"target":"chrome","profile":"touch-layout","os":"windows-2025","series":"rapid"},{"target":"firefox","os":"windows-2025","series":"rapid"}]' || '[{"target":"safari","os":"macos-15-intel","series":"profile"}]') }}
     concurrency:
       group: badart-guest-country-${{ matrix.profile || matrix.target }}
       cancel-in-progress: false
@@ -316,6 +316,7 @@ jobs:
                   if k==O:
                       b=context(M,c,a['pay'])
                       check('same carts',all(a[t]==b[t] for t in ['items','ship','total','pay']))
+                  if os.getenv('SERIES') in ['profile','confirm']:slices(k,c,ms,frame)
                   report('TIME', 'main' if k==M else 'mini',c,ms,frame,'requests',','.join(map(str,counts)),'shift',dy,'fit',int(a['fit']),'cents',a['ship'],a['total'],'responseMs',net)
               return a
 
@@ -567,6 +568,107 @@ jobs:
                       diagnostic=next((msg for msg in ['not interactable','intercepted','not a constructor','not defined','not a function','Failed to construct','Unexpected token','Unexpected identifier','Cannot read properties','Invalid URL','permission denied','not supported','stale element','session not created','timed out','timeout','disconnected'] if msg.lower() in str(e).lower()),'unknown')
                       report('DRIVER',diagnostic)
                   report('INCOMPLETE',name,step,type(e).__name__,*[f.lineno for f in traceback.extract_tb(e.__traceback__) if f.filename=='<stdin>'][-4:])
+          def slices(k,c,set_ms,frame):
+              timings=js("""const n=x=>Math.round(x),list=performance.getEntriesByName(location.origin+'/checkout/configure','resource');
+              const e=list[list.length-1],s=e?.startTime;
+              if(!e)return null;
+              const at=v=>v>0?n(v-s):null;
+              const f=document.querySelector('main form[name="precalc"]'),country=f?.querySelector('[name="countryId"]'),ship=f?.querySelector('[name="shippingMethodId"]'),pay=f?.querySelector('[name="paymentMethodId"]');
+              if(!country||!ship||!pay||country.selectedOptions[0].textContent.trim()!==arguments[0])return null;
+              window.guestCartMethods=window.guestCartMethods||{};
+              window.guestCartMethods[arguments[0]]=[country.value,ship.value,pay.value];
+              return {redirect:at(e.redirectEnd),start:at(e.requestStart),first:at(e.responseStart),end:at(e.responseEnd),bytes:e.encodedBodySize||0,html:e.decodedBodySize||0,server:(e.serverTiming||[]).length}""",c)
+              require(timings)
+              report('CLOCK','main' if k==M else 'mini',c,set_ms,frame,json.dumps(timings,separators=(',',':')))
+          def alternatives():
+              # Normal guest form only. All method IDs come from previously validated storefront responses.
+              require(at('/checkout/cart') and len(rows())==1)
+              stage('guest timings')
+              js("""performance.setResourceTimingBufferSize(1200)""")
+              for name in [DE,NL,BE,CH]:
+                  require(js("return (window.guestCartMethods?.[arguments[0]]||[]).length===3",name))
+              run=r"""
+              const mode=arguments[0],name=arguments[1],done=arguments[arguments.length-1];
+              (async()=>{
+                if(location.origin!=='https://www.badart-shop.de'||location.pathname!='/checkout/cart')throw 1;
+                const f=document.querySelector('main form[name="precalc"]');
+                if(!f||f.action!==location.origin+'/checkout/configure'||f.method!=='post'||!f.querySelector('select[name=countryId]'))throw 2;
+                const exact=window.guestCartMethods[name];
+                if(!exact||exact.some(id=>!/^[a-f0-9]{32}$/.test(id)))throw 3;
+                const [country,ship,pay]=exact,route='frontend.checkout.cart.page';
+                const p=new URLSearchParams(new FormData(f));
+                for(const field of [...p.keys()])if(!['countryId','shippingMethodId','paymentMethodId'].includes(field))p.delete(field);
+                p.set('countryId',country);p.set('shippingMethodId',ship);p.set('paymentMethodId',pay);
+                if(mode==='redirect')p.set('redirectTo',route);
+                if(mode==='forward')p.set('forwardTo',route);
+                const opts={mode:'same-origin',credentials:'same-origin',cache:'no-store'};
+                const clock=performance.now();
+                let saved=null,r;
+                if(mode==='json'||mode==='drawer'||mode==='page'){
+                  const path=mode==='json'?'/checkout/cart.json':(mode==='drawer'?'/checkout/offcanvas':'/checkout/cart');
+                  r=await fetch(path,{...opts,headers:mode==='page'?{}:{'X-Requested-With':'XMLHttpRequest'}});
+                }else{
+                  r=await fetch(f.action,{...opts,method:'POST',body:p,redirect:'follow'});
+                  if(mode==='split'&&r.ok&&!r.redirected){
+                    const post=await r.text();
+                    if(post.trim().length)return {status:r.status,shape:'unexpected'};
+                    saved=Math.round(performance.now()-clock);
+                    r=await fetch('/checkout/cart',opts);
+                  }
+                }
+                const first=performance.now(),u=new URL(r.url);
+                if(!r.ok||u.origin!==location.origin)return {status:r.status,shape:'error'};
+                const html=await r.text(),received=performance.now();
+                const ret={status:r.status,redir:r.redirected,head:Math.round(first-clock),end:Math.round(received-clock),saved,sTiming:r.headers.has('server-timing')};
+                if(mode==='json'){
+                  const j=JSON.parse(html);
+                  return {...ret,shape:'json',amount:Math.round(j?.price?.totalPrice*100)||0,lines:Object.keys(j?.lineItems||{}).length};
+                }
+                const doc=new DOMParser().parseFromString(html,'text/html');
+                if(mode==='drawer')return {...ret,shape:'drawer',lines:doc.querySelectorAll('.line-item-product').length};
+                const root=doc.querySelector('main'),sel=n=>root?.querySelector('form[name=precalc] select[name="'+n+'"]');
+                const cents=e=>{const m=e?.textContent?.match(/([\d.]+),(\d{2})\s*€/);return m?Number(m[1].replace(/\./g,'')+m[2]):null};
+                const total=cents(root?.querySelector('dd.checkout-aside-summary-total')),charge=cents([...root?.querySelectorAll('.checkout-aside-summary-list dt')||[]].find(e=>e.textContent.trim().startsWith('Versandkosten'))?.nextElementSibling);
+                const matches=sel('countryId')?.value===country&&sel('shippingMethodId')?.value===ship&&sel('paymentMethodId')?.value===pay;
+                const lines=root?.querySelectorAll('.line-item-product').length;
+                const valid=!!root?.querySelector('a.begin-checkout-btn[href="/checkout/confirm"]:not(.disabled)')&&!!root?.querySelector('dd.summary-net')&&!root?.querySelector('.alert-danger,.alert-warning')&&lines===1;
+                return {...ret,shape:'cart',method:matches,valid,total,charge,parse:Math.round(performance.now()-received),direct:u.pathname==='/checkout/configure',extra:u.searchParams.has('redirected')};
+              })().then(done).catch(e=>done({status:0,shape:'failed',reason:typeof e==='number'?e:0}));
+              """
+              def probe(mode,c):
+                  require(at('/checkout/cart'))
+                  v=d.execute_async_script(run,mode,c)
+                  report('PHASE',mode,c,json.dumps(v,separators=(',',':')))
+                  require(isinstance(v,dict) and v.get('status')==200)
+                  return v
+              def correct(v,c):
+                  return v.get('shape')=='cart' and v.get('method') and v.get('valid') and v.get('total')=={DE:12715,NL:13499,BE:13499,CH:18714}[c] and v.get('charge')=={DE:1750,NL:2350,BE:2350,CH:9500}[c]
+              # Compare public cart data, drawer and full rendering for the same context.
+              for i in range(3):
+                  for kind in (['page','json','drawer'] if i%2==0 else ['drawer','json','page']):
+                      v=probe(kind,NL)
+                      if kind=='page':require(correct(v,NL))
+                      if kind=='json' and v.get('amount')!=13499:report('NOTE json missing comparable amount')
+                      if kind=='drawer' and v.get('lines')!=1:report('NOTE drawer missing item')
+              for name in [BE,CH,DE,NL]:
+                  require(correct(probe('split',name),name))
+              # Alternate reference and internal forward. Stop the variant if it returns stale or incomplete data.
+              direct_ok=True
+              for i in range(3):
+                  for k,name in enumerate([DE,NL,CH,BE]):
+                      mode='forward' if (i+k)%2==0 else 'redirect'
+                      got=probe(mode,name)
+                      if mode=='forward' and (not correct(got,name) or not got.get('direct') or got.get('redir')):
+                          report('VARIANT rejected')
+                          direct_ok=False
+                          break
+                      require(correct(got,name))
+                  if not direct_ok:break
+              nav(CART)
+              a=settled(M)
+              report('FRESH cart','matches',a['country']==name and a['native']==CC and a['total']=={DE:12715,NL:13499,BE:13499,CH:18714}[name])
+              report('VARIANT quick check',direct_ok)
+
           def series(k):
               nav(CART)
               popup()
@@ -625,6 +727,9 @@ jobs:
                   for k in (M,O):guarded('rapid '+k,lambda:rapid(k))
                   return
               for k in (M,O):guarded('timings '+k,lambda:series(k))
+              if os.getenv('SERIES')=='profile':
+                  guarded('compare',alternatives)
+                  return
               scenarios=[(M,NL,CC),(O,NL,CC),(M,BE,PP),(O,CH,PP),(M,DE,BANK),(O,BE,BANK)]
               unavailable=set()
               for k,c,pay in scenarios:
@@ -634,6 +739,8 @@ jobs:
                       if len(issues)>before and TARGET=='iphone':unavailable.add(k)
                   if k in unavailable:
                       guarded('diagnostic '+k+' '+c+' '+pay,lambda:one_click(k,c,pay,control=True))
+              if os.getenv('SERIES')=='confirm':
+                  for k in (M,O):guarded('rapid '+k,lambda:rapid(k))
               guarded('delivery',lambda:fees(anchor))
           try:
               guarded('start',test)
