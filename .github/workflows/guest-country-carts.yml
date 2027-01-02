@@ -13,7 +13,7 @@ jobs:
       fail-fast: false
       max-parallel: 2
       matrix:
-        include: ${{ fromJSON(contains(github.event.head_commit.message, '[trust-firefox]') && '[{"target":"firefox","profile":"narrow-firefox","os":"windows-2025","series":"trust"}]' || contains(github.event.head_commit.message, '[trust-mobile]') && '[{"target":"iphone","os":"macos-15","series":"trust"},{"target":"chrome","profile":"touch-layout","os":"windows-2025","series":"trust"},{"target":"firefox","profile":"narrow-firefox","os":"windows-2025","series":"trust"},{"target":"safari","os":"macos-15-intel","series":"trust"}]' || contains(github.event.head_commit.message, '[cart-minus]') && '[{"target":"iphone","os":"macos-15","series":"minus"},{"target":"chrome","profile":"touch-layout","os":"windows-2025","series":"minus"},{"target":"safari","os":"macos-15-intel","series":"minus"}]' || contains(github.event.head_commit.message, '[cart-parse-pairs]') && '[{"target":"safari","os":"macos-15-intel","series":"compare"},{"target":"iphone","os":"macos-15","series":"compare"}]' || contains(github.event.head_commit.message, '[check-ios-input]') && '[{"target":"iphone","profile":"ios-cal","os":"macos-15","series":"calibrate"},{"target":"iphone","profile":"ios-xcuitest","os":"macos-15","series":"calibrate"}]' || contains(github.event.head_commit.message, '[guest-ios-link]') && '[{"target":"iphone","os":"macos-15","series":"ioslink"},{"target":"safari","os":"macos-15-intel","series":"origin"},{"target":"iphone","profile":"ios-large","os":"macos-15","series":"ioslink"}]' || contains(github.event.head_commit.message, '[full-guest]') && '[{"target":"android-phone","os":"ubuntu-24.04"},{"target":"safari","os":"macos-15-intel"},{"target":"chrome","os":"windows-2025"},{"target":"edge","os":"windows-2025"},{"target":"chrome","profile":"touch-layout","os":"windows-2025"},{"target":"iphone","os":"macos-15-intel"},{"target":"firefox","os":"windows-2025"}]' || contains(github.event.head_commit.message, '[rapid-guest]') && '[{"target":"safari","os":"macos-15-intel","series":"rapid"},{"target":"chrome","os":"windows-2025","series":"rapid"},{"target":"edge","os":"windows-2025","series":"rapid"},{"target":"chrome","profile":"touch-layout","os":"windows-2025","series":"rapid"},{"target":"firefox","os":"windows-2025","series":"rapid"}]' || '[{"target":"safari","os":"macos-15-intel","series":"confirm"},{"target":"chrome","os":"windows-2025","series":"confirm"}]') }}
+        include: ${{ fromJSON(contains(github.event.head_commit.message, '[shop-after]') && '[{"target":"iphone","os":"macos-15","series":"after"},{"target":"chrome","os":"windows-2025","series":"after","profile":"touch-layout"},{"target":"safari","os":"macos-15-intel","series":"after"},{"target":"firefox","os":"windows-2025","series":"after"}]' || contains(github.event.head_commit.message, '[trust-firefox]') && '[{"target":"firefox","profile":"narrow-firefox","os":"windows-2025","series":"trust"}]' || contains(github.event.head_commit.message, '[trust-mobile]') && '[{"target":"iphone","os":"macos-15","series":"trust"},{"target":"chrome","profile":"touch-layout","os":"windows-2025","series":"trust"},{"target":"firefox","profile":"narrow-firefox","os":"windows-2025","series":"trust"},{"target":"safari","os":"macos-15-intel","series":"trust"}]' || contains(github.event.head_commit.message, '[cart-minus]') && '[{"target":"iphone","os":"macos-15","series":"minus"},{"target":"chrome","profile":"touch-layout","os":"windows-2025","series":"minus"},{"target":"safari","os":"macos-15-intel","series":"minus"}]' || contains(github.event.head_commit.message, '[cart-parse-pairs]') && '[{"target":"safari","os":"macos-15-intel","series":"compare"},{"target":"iphone","os":"macos-15","series":"compare"}]' || contains(github.event.head_commit.message, '[check-ios-input]') && '[{"target":"iphone","profile":"ios-cal","os":"macos-15","series":"calibrate"},{"target":"iphone","profile":"ios-xcuitest","os":"macos-15","series":"calibrate"}]' || contains(github.event.head_commit.message, '[guest-ios-link]') && '[{"target":"iphone","os":"macos-15","series":"ioslink"},{"target":"safari","os":"macos-15-intel","series":"origin"},{"target":"iphone","profile":"ios-large","os":"macos-15","series":"ioslink"}]' || contains(github.event.head_commit.message, '[full-guest]') && '[{"target":"android-phone","os":"ubuntu-24.04"},{"target":"safari","os":"macos-15-intel"},{"target":"chrome","os":"windows-2025"},{"target":"edge","os":"windows-2025"},{"target":"chrome","profile":"touch-layout","os":"windows-2025"},{"target":"iphone","os":"macos-15-intel"},{"target":"firefox","os":"windows-2025"}]' || contains(github.event.head_commit.message, '[rapid-guest]') && '[{"target":"safari","os":"macos-15-intel","series":"rapid"},{"target":"chrome","os":"windows-2025","series":"rapid"},{"target":"edge","os":"windows-2025","series":"rapid"},{"target":"chrome","profile":"touch-layout","os":"windows-2025","series":"rapid"},{"target":"firefox","os":"windows-2025","series":"rapid"}]' || '[{"target":"safari","os":"macos-15-intel","series":"confirm"},{"target":"chrome","os":"windows-2025","series":"confirm"}]') }}
     concurrency:
       group: badart-guest-country-${{ matrix.profile || matrix.target }}
       cancel-in-progress: false
@@ -203,7 +203,7 @@ jobs:
               if(!dismiss||!m.contains(dismiss)||!dismiss.isConnected)return false;
               dismiss.click();return true;""")
           def popup():
-              if TARGET=='iphone' or os.getenv('SERIES')=='trust':
+              if TARGET=='iphone' or os.getenv('SERIES') in ['trust','after']:
                   # Finish allowed setup dialogs only. Never count this as an actual checkout tap.
                   shown='[...document.querySelectorAll("dialog[open],.modal.show")].some(m=>m.getClientRects().length&&getComputedStyle(m).visibility!=="hidden")'
                   for i in range(3):
@@ -230,16 +230,17 @@ jobs:
               wait('document.readyState!=="loading"&&!!document.querySelector("main .badart-payment-choice")',18)
               popup()
               # Open only the guest drawer. This is setup and never counted as a checkout gesture.
+              if os.getenv('SERIES')=='after':observe_drawer()
               if not js("return !!document.querySelector('.cart-offcanvas.show')"):
                   time.sleep(1.4)
                   popup()
-                  if os.getenv('SERIES') in ['mobile','calibrate','compare','minus'] and TARGET=='iphone':
+                  if os.getenv('SERIES') in ['mobile','calibrate','compare','minus','after'] and TARGET=='iphone':
                       stage('visible mobile header')
                       wait('document.readyState==="complete" && !!document.querySelector(".header-cart-btn")')
                       js("window.scrollTo(0,0)")
                       time.sleep(1.7)
                       popup()
-                  if os.getenv('PROFILE')=='touch-layout' or (os.getenv('SERIES') in ['mobile','calibrate','compare','minus'] and TARGET=='iphone'):
+                  if os.getenv('PROFILE')=='touch-layout' or (os.getenv('SERIES') in ['mobile','calibrate','compare','minus','after'] and TARGET=='iphone'):
                       wait('document.readyState!=="loading"&&!!document.querySelector(".header-cart-btn")')
                       stage('header touch')
                       pt=wait(lambda:js("""for(const e of document.querySelectorAll('[data-off-canvas-cart] a.header-cart-btn')){
@@ -254,7 +255,7 @@ jobs:
                           require(header)
                           trusted_tap(header,pt)
                       else:tap_action(pt).perform()
-                      if os.getenv('SERIES') in ['mobile','calibrate','compare','minus'] and TARGET=='iphone':
+                      if os.getenv('SERIES') in ['mobile','calibrate','compare','minus','after'] and TARGET=='iphone':
                           time.sleep(2.5)
                           # Only setup. Use the visible button when no tap ever reached the header.
                           if at('/checkout/cart') and js("return !sessionStorage.getItem('qaHeader')&&!document.querySelector('.cart-offcanvas')"):
@@ -275,6 +276,7 @@ jobs:
                   raise
               settled(O)
               time.sleep(.45)
+              if os.getenv('SERIES')=='after':report('OPENTIME',js("return window.qaDrawer"))
           def read(k):
               return js(r"""
               const root=document.querySelector(arguments[0]),mini=arguments[0]!=='main';
@@ -365,7 +367,7 @@ jobs:
                   if k==O:
                       b=context(M,c,a['pay'])
                       check('same carts',all(a[t]==b[t] for t in ['items','ship','total','pay']))
-                  if os.getenv('SERIES') in ['profile','confirm','delivery','mobile','body','ioslink','origin','calibrate','compare']:slices(k,c,ms,frame)
+                  if os.getenv('SERIES') in ['profile','confirm','delivery','mobile','body','ioslink','origin','calibrate','compare','after']:slices(k,c,ms,frame)
                   report('TIME', 'main' if k==M else 'mini',c,ms,frame,'requests',','.join(map(str,counts)),'shift',dy,'fit',int(a['fit']),'cents',a['ship'],a['total'],'responseMs',net)
               return a
 
@@ -587,6 +589,9 @@ jobs:
               time.sleep(.6)
               xy=wait(lambda:js("""const a=arguments[0],r=a.getBoundingClientRect(),x=Math.round(r.left+r.width*.45),y=Math.round(r.top+r.height*.5);return a.contains(document.elementFromPoint(x,y))?[x,y]:null""",link),8)
               stage('one click')
+              if os.getenv('SERIES')=='after':
+                  js("""sessionStorage.removeItem('qaFirst');const a=arguments[0],ev=e=>{if(a.contains(e.target)&&!sessionStorage.getItem('qaFirst'))sessionStorage.setItem('qaFirst',String(Date.now()))};
+                  for(const kind of ['pointerdown','touchstart','click'])window.addEventListener(kind,ev,{capture:true,once:true,passive:true})""",link)
               touch=(TARGET=='iphone' and os.getenv('IOS_BACKEND')=='native') or os.getenv('PROFILE')=='touch-layout'
               if os.getenv('SERIES')=='mobile':
                   time.sleep(.8)
@@ -643,6 +648,11 @@ jobs:
               const matches=arguments[1]==='Banküberweisung -3%'?/Banküberweisung|Vorkasse/i.test(payment):payment.startsWith(arguments[1]);
               return [ship.startsWith('Standardversand '+arguments[0]),matches,totals,JSON.parse(sessionStorage.getItem('qaGuestTap')||'null')];""",c,pay),16)
               correct,selected,totals,tap=evidence
+              if os.getenv('SERIES')=='after':
+                  wait("document.readyState==='complete' && performance.getEntriesByType('navigation')[0]?.loadEventEnd>0",30)
+                  tt=js("""const n=performance.getEntriesByType('navigation')[0],since=Number(sessionStorage.getItem('qaFirst'));
+                  return since?[Math.round(performance.timeOrigin+n.domContentLoadedEventEnd-since),Math.round(performance.timeOrigin+n.loadEventEnd-since)]:[null,null]""")
+                  report('TOCHECKOUT','main' if k==M else 'mini',c,pay,*tt)
               if os.getenv('SERIES')=='mobile' or direct_ios:
                   events=js("return JSON.parse(sessionStorage.getItem('qaTapType')||'null')")
                   report('NOTE native mobile event',events)
@@ -939,14 +949,16 @@ jobs:
                   live=verified(b,n)
                   report('MINUS live',n,live,json.dumps(b,separators=(',',':')))
                   check('deployed control visually matches',live)
-                  # Check idempotence in the isolated browser. Never change the disabled state.
-                  js("""document.getElementById('qa-minus-preview')?.remove();
-                  const f=document.createElement('style');f.id='qa-minus-preview';f.textContent=arguments[0];document.head.append(f);""",style)
-                  time.sleep(.65)
-                  after=shape(M)
-                  ok=verified(after,n) and after['minusStyle'][8:]==b['minusStyle'][8:] and b['plusStyle']==after['plusStyle'] and (n==1 or after==b)
-                  report('MINUS preview',n,ok,after['minusStyle'],after['off'])
-                  check('minimum control and button style',ok)
+                  after=b
+                  if os.getenv('SERIES')!='after':
+                      # Check idempotence in the isolated browser. Never change the disabled state.
+                      js("""document.getElementById('qa-minus-preview')?.remove();
+                      const f=document.createElement('style');f.id='qa-minus-preview';f.textContent=arguments[0];document.head.append(f);""",style)
+                      time.sleep(.65)
+                      after=shape(M)
+                      ok=verified(after,n) and after['minusStyle'][8:]==b['minusStyle'][8:] and b['plusStyle']==after['plusStyle'] and (n==1 or after==b)
+                      report('MINUS preview',n,ok,after['minusStyle'],after['off'])
+                      check('minimum control and button style',ok)
                   if n==1 and after['off']:
                       js("""const b=document.querySelector('main .line-item-product .js-btn-minus');if(!b.disabled)throw Error('minimum');b.click()""")
                       time.sleep(.48)
@@ -978,7 +990,7 @@ jobs:
               at_count(1)
               drawer()
               before=shape(O)
-              js("""const e=document.createElement('style');e.id='qa-minus-preview';e.textContent=arguments[0];document.head.append(e)""",style)
+              if os.getenv('SERIES')!='after':js("""const e=document.createElement('style');e.id='qa-minus-preview';e.textContent=arguments[0];document.head.append(e)""",style)
               check('no change in drawer',before==shape(O) and before['qty']==1 and before['minusStyle'][:2]==before['plusStyle'][:2])
               report('MINUS drawer unchanged',shape(O)==before,'values',before)
               js("document.getElementById('qa-minus-preview')?.remove()")
@@ -1058,6 +1070,65 @@ jobs:
                   if os.getenv('SERIES')=='origin' and i%2==0:static_sample()
                   switch(k,c,True)
                   if os.getenv('SERIES')=='origin':time.sleep(.45)
+          def actual_view(label):
+              stage('timing '+label)
+              wait("document.readyState==='complete' && performance.getEntriesByType('navigation')[0]?.loadEventEnd>0",30)
+              time.sleep(.65)
+              a=js("""const n=performance.getEntriesByType('navigation')[0],r=performance.getEntriesByType('resource');
+              const f=performance.getEntriesByName('first-contentful-paint')[0],t=document.getElementById('collapseFooterCustomTitle');
+              const b=[...document.querySelectorAll('button.btn-buy, main .begin-checkout-btn')].some(x=>!x.disabled&&x.getClientRects().length);
+              const ok=!!document.querySelector('main h1')&&b;
+              return [Math.round(n.responseStart),Math.round(n.responseEnd),Math.round(n.domContentLoadedEventEnd),Math.round(n.loadEventEnd),f?Math.round(f.startTime):null,
+                n.encodedBodySize||0,r.length,r.filter(e=>/trustedshops|trustbadge|etrusted/i.test(e.name)).length,t?.getAttribute('aria-expanded'),ok]""")
+              report('VIEW',label,*a)
+              if label!='cart':check('product title and purchase control',a[-1])
+              check('rating panel open',a[-2]=='true')
+
+          def public_products():
+              for label,url in [('FROST',TAP),('FROST-repeat',TAP)]:
+                  nav(url)
+                  actual_view(label)
+              nav(BASE+category[0])
+              wait("document.readyState==='complete' && !!document.querySelector('.product-box .product-name')")
+              link=js(r"""for(const el of document.querySelectorAll('.product-box a.product-name')){
+              const u=new URL(el.href);if(u.origin!==location.origin||u.href===arguments[0]||u.search||u.hash)continue;
+              if(/^\/(?:frost|cosmic|antoniolupi|gessi|dovb|avenarius)-[a-zA-Z0-9._~%+-]+$/.test(u.pathname)&&el.closest('.product-box')?.querySelector('button.btn-buy'))return u.pathname;
+              }return null""",TAP)
+              if link:
+                  require(re.fullmatch(r'/(?:frost|cosmic|antoniolupi|gessi|dovb|avenarius)-[a-zA-Z0-9._~%+-]+',link))
+                  allowed.add(link)
+                  nav(BASE+link)
+                  report('ARTICLE',link[:110])
+                  actual_view('second')
+              else:report('NOTE no second direct article in category')
+
+          def observe_drawer():
+              js("""window.qaDrawer=null;
+              document.addEventListener('click',function opened(e){
+                if(!e.target.closest('a.header-cart-btn'))return;
+                document.removeEventListener('click',opened,true);
+                const t=performance.now();const tick=()=>{
+                  let q=document.querySelector('.cart-offcanvas.show .badart-mini-grandtotal strong:last-child');
+                  if(q&&q.textContent.includes('€')&&q.getClientRects().length&&!q.closest('.badart-mini-prices-pending')&&!q.closest('.cart-offcanvas').querySelector('.badart-mini-prices-pending,[data-badart-payment-choice][aria-busy=true]')){
+                    window.qaDrawer=Math.round(performance.now()-t);return;}
+                  if(performance.now()-t<15000)requestAnimationFrame(tick);
+                };requestAnimationFrame(tick);
+              },true)""")
+
+          def live_shop(anchor):
+              ios=TARGET=='iphone'
+              actual_view('cart')
+              if TARGET in ('iphone','chrome'):
+                  guarded('live quantities',lambda:check_minus(anchor))
+              for k in (M,O):
+                  guarded('countries '+k,lambda:series(k))
+              for k,c,pay in [(M,NL,CC),(O,BE,CC),(M,BE,PP),(O,CH,PP),(M,DE,BANK),(O,BE,BANK)]:
+                  if ios and pay!=CC:continue
+                  guarded('checkout '+k+' '+c+' '+pay,lambda:one_click(k,c,pay,control=ios))
+              if TARGET in ('safari','chrome'):
+                  for k in (M,O):guarded('rapid '+k,lambda:rapid(k))
+                  guarded('postage NL BE',lambda:fees(anchor))
+
           def test():
               global d
               stage('browser')
@@ -1111,10 +1182,17 @@ jobs:
                   guarded('Trusted Shops footer',trust_footer)
                   return
               require(not rows() and js("return !document.querySelector('main .line-item-product')&&/Warenkorb (ist )?(?:noch |aktuell |momentan |derzeit )?leer/i.test(document.body.innerText)"))
+              if os.getenv('SERIES')=='after':
+                  guarded('public product performance',public_products)
+                  nav(CART)
+                  require(not rows())
               anchor=add_product(FROST,None)
               a=settled(M)
               report('SCRIPTS sfw header checkout theme',js("""return ['sfw-improved-shipping-selection','devc-header-shipping-country','tcinn-advanced-checkout-plugin','zenit-platform-stratus'].map(x=>[...document.scripts].some(s=>s.src.includes(x)))"""))
               require(a['country']==DE and a['pay']==PP)
+              if os.getenv('SERIES')=='after':
+                  live_shop(anchor)
+                  return
               if os.getenv('SERIES')=='minus':
                   guarded('minus at minimum',lambda:check_minus(anchor))
                   return
